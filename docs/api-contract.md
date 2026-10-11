@@ -220,4 +220,93 @@ Budgets are enforced **before** upstream work begins via the in-memory `BudgetLe
 ### Rate-Limit Units
 - API keys are protected by unit-based rate limiting. Single-model requests consume 1 unit. Virtual model combos charge their planned upstream call capacity (up to the system cap of 8 calls) to defend against fan-out cost-amplification attacks.
 
+---
+
+## 8. Multi-Call Orchestrators & Run Endpoint (§6.2, §12.2)
+
+### 8.1 Discovery (`GET /gateway/v1/combos`)
+Returns all declared virtual model combos with their strategy, result type, candidates count, policy, and budget constraints:
+```json
+{
+  "combos": [
+    {
+      "name": "compare-three",
+      "canonical_name": "combo/compare-three",
+      "strategy": "parallel_compare",
+      "result_type": "combo_run",
+      "enabled": true,
+      "candidates_count": 3
+    }
+  ]
+}
+```
+
+### 8.2 Run Endpoint (`POST /gateway/v1/combos/:name/run`)
+For combos returning multiple results (`parallel_compare`), clients call the dedicated run endpoint:
+- **Authorization:** `Bearer <gateway_key>` (Key scope must allow the target combo).
+- **Body:** Standard chat completion parameters (`messages`, `temperature`, `max_tokens`) plus strategy options (`options: { "wait": "all" | "quorum", "quorum": 2 }`).
+- **Response Schema (`gateway.combo.run`):**
+```json
+{
+  "id": "run_1791740384769",
+  "object": "gateway.combo.run",
+  "created": 1791740384,
+  "combo": "combo/compare-three",
+  "strategy": "parallel_compare",
+  "status": "completed",
+  "results": [
+    {
+      "step_index": 1,
+      "provider": "openai",
+      "model": "gpt-4o",
+      "status": 200,
+      "latency_ms": 1120,
+      "tokens_in": 120,
+      "tokens_out": 85,
+      "cost_amount": 0.00115,
+      "cost_basis": "actual",
+      "content": "Model A response text...",
+      "finish_reason": "stop"
+    }
+  ],
+  "totals": {
+    "upstream_calls": 3,
+    "cost": {
+      "amount": 0.00345,
+      "currency": "USD",
+      "unknown_cost_calls": 0
+    }
+  }
+}
+```
+*Note: Run status is `completed`, `partial_failure`, or `failed`. Results strictly report performance and output without subjective confidence or agreement scoring.*
+
+### 8.3 Strategy Streaming Matrix (§6.7)
+| Strategy | Route | Streaming Behavior |
+|---|---|---|
+| Single Model (`priority`, `weighted`, `round_robin`, `smart`, etc.) | `/v1/chat/completions` | Full token streaming directly from upstream. Failover to next candidate if aborted before TTFT. |
+| `parallel_compare` | `/gateway/v1/combos/:name/run` | Non-streaming JSON response. Requesting on `/v1/chat/completions` returns `400 combo_requires_run_endpoint`. |
+| `synthesis` | `/v1/chat/completions` | Candidates execute concurrently in the background; the final synthesizer step streams tokens to client once started. |
+| `pipeline` | `/v1/chat/completions` | Preceding stages execute sequentially in the background; the final stage streams tokens directly to client once started. |
+
+---
+
+## 9. Gateway Error Code Reference
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `combo_requires_run_endpoint` | 400 | Multi-result strategy requested on `/v1/chat/completions`; use `/gateway/v1/combos/{name}/run` |
+| `tools_not_supported_by_strategy` | 400 | Strategy or pipeline stage does not permit tool definitions |
+| `request_exceeds_budget` | 400 | Pre-flight upper bound exceeds the configured `max_cost_per_request` or `max_tokens_per_request` |
+| `unknown_price_blocked` | 400 | Budget is active, model pricing is unknown, and `on_unknown_price` is set to `block` |
+| `invalid_combo` | 400 | Save-time validation failed (caps exceeded, cycle/nesting detected, invalid graph) |
+| `budget_exceeded` | 429 | Windowed budget limit reached; response includes `Retry-After: <seconds>` |
+| `rate_limited` | 429 | Rate limit unit bucket saturated; includes `Retry-After` header |
+| `all_candidates_rate_limited` | 429 | All provider accounts in combo are currently in backoff/cooldown |
+| `invalid_stage_output` | 502 | Pipeline stage output failed schema validation after allowed repair attempt |
+| `pipeline_stage_failed` | 502 | Pipeline stage failed under `on_failure: fail` policy |
+| `insufficient_successes` | 502 | Synthesis candidate fan-out produced fewer than `min_successes` completions |
+| `all_candidates_failed` | 502 | All eligible upstream attempts in fallback chain failed |
+
+
 

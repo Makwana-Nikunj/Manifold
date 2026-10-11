@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { MemoryTracker } from './metrics.js';
-import { runProfileA, runProfileB, runProfileC, runProfileD, runProfileE, } from './profiles.js';
+import { runProfileA, runProfileB, runProfileC, runProfileD, runProfileE, runProfileF, runProfileG, runProfileH, runProfileI, } from './profiles.js';
 export async function runFullBenchmark(config) {
     console.log('\n========================================');
     console.log('   Personal AI Gateway — Benchmark Suite');
@@ -24,10 +24,18 @@ export async function runFullBenchmark(config) {
     const profileBResult = await runProfileB(config, 30, 20);
     console.log('[3/5] Running Profile C (Large 256 KB Prompt - 5 concurrent)...');
     const profileCResult = await runProfileC(config, 8, 5);
-    console.log('[4/5] Running Profile D (Limit Behavior - 32 and 64 concurrent)...');
+    console.log('[4/9] Running Profile D (Limit Behavior - 32 and 64 concurrent)...');
     const profileDResult = await runProfileD(config);
-    console.log('[5/5] Running Profile E (Fallback under simulated 429 rate limit)...');
+    console.log('[5/9] Running Profile E (Fallback under simulated 429 rate limit)...');
     const profileEResult = await runProfileE(config, 8);
+    console.log('[6/9] Running Profile F (3-Way Parallel Comparison Run Endpoint)...');
+    const profileFResult = await runProfileF(config, 6);
+    console.log('[7/9] Running Profile G (Synthesis Multi-Candidate Orchestrator)...');
+    const profileGResult = await runProfileG(config, 4);
+    console.log('[8/9] Running Profile H (3-Stage Pipeline Orchestrator)...');
+    const profileHResult = await runProfileH(config, 4);
+    console.log('[9/9] Running Profile I (Weighted Load Balancing across Accounts)...');
+    const profileIResult = await runProfileI(config, 12, 3);
     // Stop trackers
     eld.disable();
     const memReport = memTracker.stop();
@@ -62,7 +70,7 @@ export async function runFullBenchmark(config) {
 | **NFR-P4 (TTFT Overhead)** | Streaming TTFT p95 overhead (paired) | ≤ 30 ms | **${bTtftOverheadP95} ms** | ${nfrP4Pass ? '✅ PASS' : '⚠️ FAIL'} |
 | **NFR-P2 (Memory Profile)** | Peak RSS memory during load | < 256 MB | **${memReport.peakRssMb} MB** | ${nfrP2Pass ? '✅ PASS' : '⚠️ FAIL'} |
 | **Event Loop Lag** | \`monitorEventLoopDelay\` p99 | < 50 ms | **${eldP99Ms} ms** | ${eldPass ? '✅ PASS' : '⚠️ FAIL'} |
-| **Overall Status** | Full Profile A–E Execution | Zero non-injected errors | **All Completed** | ${allPassed ? '✅ PASSED' : '⚠️ ATTENTION'} |
+| **Overall Status** | Full Profile A–I Execution | Zero non-injected errors | **All Completed** | ${allPassed ? '✅ PASSED' : '⚠️ ATTENTION'} |
 
 ---
 
@@ -114,7 +122,44 @@ ${profileAResults
 
 ---
 
-## 7. Memory & Event Loop Telemetry
+## 7. Profile F: 3-Way Parallel Comparison
+
+- **Endpoint:** \`POST /gateway/v1/combos/:name/run\`
+- **Fan-out:** 3 concurrent candidates
+- **Requests:** ${profileFResult.attemptCount}
+- **Completed:** ${profileFResult.successCount}
+- **Latency (p50 / p95):** ${profileFResult.latencyStats.p50} ms / ${profileFResult.latencyStats.p95} ms
+
+---
+
+## 8. Profile G: Synthesis Orchestrator
+
+- **Workflow:** 2–3 Candidates Fan-out + Anonymized Synthesizer Step
+- **Requests:** ${profileGResult.attemptCount}
+- **Completed:** ${profileGResult.successCount}
+- **Latency (p50 / p95):** ${profileGResult.latencyStats.p50} ms / ${profileGResult.latencyStats.p95} ms
+
+---
+
+## 9. Profile H: 3-Stage Pipeline
+
+- **Workflow:** Sequential Stages (e.g. Generation -> Review -> Polish)
+- **Requests:** ${profileHResult.attemptCount}
+- **Completed:** ${profileHResult.successCount}
+- **Latency (p50 / p95):** ${profileHResult.latencyStats.p50} ms / ${profileHResult.latencyStats.p95} ms
+
+---
+
+## 10. Profile I: Weighted Load Balancing
+
+- **Requests:** ${profileIResult.attemptCount} (concurrency: 3)
+- **Completed:** ${profileIResult.successCount}
+- **Latency (p50 / p95):** ${profileIResult.latencyStats.p50} ms / ${profileIResult.latencyStats.p95} ms
+- **Traffic Distribution:** ${JSON.stringify(profileIResult.distribution)}
+
+---
+
+## 11. Memory & Event Loop Telemetry
 
 - **Initial RSS:** ${memReport.initialRssMb} MB
 - **Peak RSS:** ${memReport.peakRssMb} MB
@@ -135,12 +180,16 @@ async function main() {
     });
     console.log('\nBenchmark completed successfully!\n');
     // Save report to docs/benchmarks.md
-    const reportPath = path.resolve(process.cwd(), 'docs/benchmarks.md');
+    const docsDir = fs.existsSync(path.resolve(process.cwd(), 'docs'))
+        ? path.resolve(process.cwd(), 'docs')
+        : path.resolve(process.cwd(), '../../docs');
+    const reportPath = path.resolve(docsDir, 'benchmarks.md');
     fs.writeFileSync(reportPath, report, 'utf8');
     console.log(`Saved benchmark report to ${reportPath}`);
 }
 const isDirectRun = Boolean(process.argv[1]) &&
-    process.argv[1]?.replace(/\\/g, '/').endsWith('tools/bench/src/index.ts');
+    (process.argv[1]?.replace(/\\/g, '/').endsWith('tools/bench/src/index.ts') ||
+        process.argv[1]?.replace(/\\/g, '/').endsWith('src/index.ts'));
 if (isDirectRun) {
     main().catch((err) => {
         console.error('Benchmark execution failed:', err);

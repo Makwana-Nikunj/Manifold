@@ -18,12 +18,19 @@ export interface RateLimitConsumptionResult {
 
 export class KeyRateLimiter {
   private buckets = new Map<string, KeyBucket>();
-  private readonly maxUnits: number;
+  private maxUnits: number;
   private readonly windowMs: number;
 
   constructor(opts?: { maxUnits?: number; windowMs?: number }) {
-    this.maxUnits = opts?.maxUnits ?? 120; // 120 units per minute default
+    const envUnits = process.env['KEY_RATE_LIMIT_MAX_UNITS']
+      ? parseInt(process.env['KEY_RATE_LIMIT_MAX_UNITS'], 10)
+      : undefined;
+    this.maxUnits = opts?.maxUnits ?? envUnits ?? 120; // 120 units per minute default
     this.windowMs = opts?.windowMs ?? 60_000;
+  }
+
+  public setMaxUnits(units: number): void {
+    this.maxUnits = units;
   }
 
   /**

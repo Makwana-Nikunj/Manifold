@@ -47,7 +47,8 @@ export function isModelAllowedByKeyScope(
   if (!hasModelConstraint && !hasComboConstraint) return true;
 
   if (hasModelConstraint) {
-    return keyScope.allowedModels?.includes(canonicalName) ?? false;
+    const list = keyScope.allowedModels ?? [];
+    return list.includes('*') || list.includes(canonicalName);
   }
   // If only allowedCombos is specified, direct models are forbidden
   return false;
@@ -68,11 +69,11 @@ export function isComboAllowedByKeyScope(comboName: string, keyScope?: KeyScope 
 
   if (hasComboConstraint) {
     const list = keyScope.allowedCombos ?? [];
-    if (list.includes(bareName) || list.includes(canonicalId)) return true;
+    if (list.includes('*') || list.includes(bareName) || list.includes(canonicalId)) return true;
   }
   if (hasModelConstraint) {
     const list = keyScope.allowedModels ?? [];
-    if (list.includes(bareName) || list.includes(canonicalId)) return true;
+    if (list.includes('*') || list.includes(bareName) || list.includes(canonicalId)) return true;
   }
   return false;
 }

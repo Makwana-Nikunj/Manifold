@@ -9,6 +9,10 @@ import { buildServer } from '../src/server.js';
 import { PRESETS } from '../src/providers/presets.js';
 import { setSnapshotManager, SnapshotManager, type ConfigSnapshot } from '../src/snapshot/index.js';
 import { createFakeUpstreamServer } from '../../../tools/fake-upstream/src/server.js';
+import { BudgetLedger } from '../src/services/budget-ledger.js';
+import { hydrateBudgetLedger } from '../src/services/budget-hydration.js';
+import { defaultParallelCompareOrchestrator } from '../src/services/orchestrator/parallel.js';
+import type { GatewayDb } from '../src/db/client.js';
 
 describe('Phase 6: Failure Drills & Outage Behavior Suite (Task 6.2)', () => {
   let fakeUpstream: Awaited<ReturnType<typeof createFakeUpstreamServer>>;
@@ -22,6 +26,7 @@ describe('Phase 6: Failure Drills & Outage Behavior Suite (Task 6.2)', () => {
   const testKeyId = generatedKey.id;
   const testKeyHash = generatedKey.keyHash;
   const rawGatewayKey = generatedKey.rawKey;
+  let sharedSnapshot: ConfigSnapshot;
 
   beforeAll(async () => {
     loadConfig();
@@ -158,6 +163,7 @@ describe('Phase 6: Failure Drills & Outage Behavior Suite (Task 6.2)', () => {
         config_version: 1,
       },
     };
+    sharedSnapshot = initialSnapshot;
 
     const mockManager = {
       getSnapshot: () => initialSnapshot,
@@ -390,6 +396,7 @@ describe('Phase 6: Failure Drills & Outage Behavior Suite (Task 6.2)', () => {
       settings: { environment: 'dev', config_version: 2 },
     };
 
+    sharedSnapshot = readySnapshot;
     setSnapshotManager({
       getSnapshot: () => readySnapshot,
       refresh: async () => Promise.resolve(),
@@ -436,5 +443,178 @@ describe('Phase 6: Failure Drills & Outage Behavior Suite (Task 6.2)', () => {
 
     release();
     expect(defaultConcurrencyLimiter.getActiveSlots()).toBe(initialActive);
+  });
+
+  it('Task 14.2 Drill: Provider rate-limit storm under load balancing (weighted)', async () => {
+    const weightedCombos = new Map(sharedSnapshot.combos);
+    weightedCombos.set('storm-weighted', {
+      id: 'combo/storm-weighted',
+      name: 'storm-weighted',
+      description: null,
+      enabled: true,
+      strategy: 'weighted',
+      strategyConfig: null,
+      budget: null,
+      schemaVersion: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      policy: {
+        deadlineMs: 5000,
+        ttftTimeoutMs: 1000,
+        maxAttempts: 2,
+        allowFallback: true,
+        requiredCapabilities: [],
+        allowUnknownCapabilities: true,
+      },
+      candidates: [
+        {
+          id: 'c1',
+          comboId: 'combo/storm-weighted',
+          group: 'main',
+          position: 1,
+          provider: 'fake-upstream',
+          modelId: 'mock-gpt-4o',
+          weight: 5,
+          accountAllowlist: null,
+          settings: null,
+        },
+        {
+          id: 'c2',
+          comboId: 'combo/storm-weighted',
+          group: 'main',
+          position: 2,
+          provider: 'openrouter',
+          modelId: 'openai/gpt-4o',
+          weight: 1,
+          accountAllowlist: null,
+          settings: null,
+        },
+      ],
+    });
+
+    const weightedKeys = new Map(sharedSnapshot.apiKeys);
+    weightedKeys.set(testKeyId, {
+      id: testKeyId,
+      keyHash: testKeyHash,
+      label: 'Drill Test Key',
+      scope: { allowedCombos: ['combo/storm-weighted', 'combo/failover'] },
+      expiresAt: null,
+      revokedAt: null,
+      createdAt: new Date(),
+      lastUsedAt: null,
+    });
+
+    const weightedSnapshot: ConfigSnapshot = {
+      ...sharedSnapshot,
+      combos: weightedCombos,
+      apiKeys: weightedKeys,
+    };
+
+    setSnapshotManager({
+      getSnapshot: () => weightedSnapshot,
+      refresh: async () => Promise.resolve(),
+      isReady: () => true,
+      startPolling: () => {},
+      stopPolling: () => {},
+    } as unknown as SnapshotManager);
+
+    fakeUpstream.setConfig({
+      accountOverrides: {
+        'key-1': { statusCode: 429, retryAfterSeconds: 30 },
+        'key-2': { statusCode: 200 },
+      },
+    });
+
+    const res = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${rawGatewayKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'combo/storm-weighted',
+        messages: [{ role: 'user', content: 'Weighted storm drill' }],
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['x-gateway-provider']).toBe('openrouter');
+    expect(Number(res.headers['x-gateway-attempts'])).toBeGreaterThanOrEqual(1);
+  });
+
+  it('Task 14.2 Drill: Budget exhaustion mid-traffic triggers 429 budget_exceeded with Retry-After', () => {
+    const ledger = new BudgetLedger();
+    const comboId = 'drill-budget-combo';
+    const budgetConfig = {
+      max_cost_per_window: 1.0,
+      window_seconds: 3600,
+      on_unknown_price: 'block' as const,
+    };
+
+    // First request reserves and commits $0.90
+    const res1 = ledger.reserve(comboId, budgetConfig, [{ estimatedCost: 0.9, estimatedTokens: 100 }]);
+    expect(res1.ok).toBe(true);
+    if (res1.ok) {
+      ledger.commit(res1.reservations[0]!.id, { actualCost: 0.9 });
+    }
+
+    // Second request attempts to reserve $0.20 ($0.90 + $0.20 = $1.10 > $1.00 limit)
+    const res2 = ledger.reserve(comboId, budgetConfig, [{ estimatedCost: 0.2, estimatedTokens: 50 }]);
+    expect(res2.ok).toBe(false);
+    if (!res2.ok) {
+      expect(res2.status).toBe(429);
+      expect(res2.code).toBe(ErrorCode.BUDGET_EXCEEDED);
+      expect(res2.retryAfter).toBeGreaterThan(0);
+    }
+  });
+
+  it('Task 14.2 Drill: Client disconnect during multi-call orchestrator run immediately aborts steps and releases slots', async () => {
+    const slotsBefore = defaultConcurrencyLimiter.getActiveSlots();
+    const abortCtrl = new AbortController();
+
+    setTimeout(() => {
+      abortCtrl.abort('Client closed connection mid-stream');
+    }, 10);
+
+    const res = await defaultParallelCompareOrchestrator.run({
+      comboId: 'combo/failover',
+      comboName: 'failover',
+      strategy: 'parallel_compare',
+      request: { model: 'combo/failover', messages: [{ role: 'user', content: 'disconnect drill' }] },
+      snapshot: sharedSnapshot,
+      health: defaultHealthState,
+      globalDeadline: Date.now() + 10000,
+      requestSignal: abortCtrl.signal,
+      now: Date.now(),
+      rootAbortController: abortCtrl,
+    });
+
+    expect(['failed', 'partial_failure']).toContain(res.status);
+    expect(defaultConcurrencyLimiter.getActiveSlots()).toBe(slotsBefore);
+  });
+
+  it('Task 14.2 Drill: Restart hydration restores windowed spend from database aggregate', async () => {
+    const testLedger = new BudgetLedger();
+    const mockDb = {
+      execute: async () => ({
+        rows: [
+          {
+            combo_id: 'c_restarted',
+            total_cost: '4.75',
+            total_tokens: '12500',
+            oldest_ts: new Date(Date.now() - 3600_000).toISOString(),
+          },
+        ],
+      }),
+    } as unknown as GatewayDb;
+
+    const { hydratedCount } = await hydrateBudgetLedger(mockDb, testLedger);
+    expect(hydratedCount).toBe(1);
+
+    const win = testLedger.getWindowState('c_restarted');
+    expect(win).toBeDefined();
+    expect(win?.spentCost).toBe(4.75);
+    expect(win?.spentTokens).toBe(12500);
   });
 });

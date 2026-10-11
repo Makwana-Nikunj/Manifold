@@ -31,6 +31,27 @@ export interface ProfileEResult {
     successCount: number;
     fallbackLatencyStats: LatencyStats;
 }
+export interface ProfileFResult {
+    attemptCount: number;
+    successCount: number;
+    latencyStats: LatencyStats;
+}
+export interface ProfileGResult {
+    attemptCount: number;
+    successCount: number;
+    latencyStats: LatencyStats;
+}
+export interface ProfileHResult {
+    attemptCount: number;
+    successCount: number;
+    latencyStats: LatencyStats;
+}
+export interface ProfileIResult {
+    attemptCount: number;
+    successCount: number;
+    latencyStats: LatencyStats;
+    distribution: Record<string, number>;
+}
 /**
  * Profile A: Small Chat (paired runs direct vs gateway)
  * Non-stream, 100 ms delay, 100-token reply
@@ -53,4 +74,24 @@ export declare function runProfileD(config: BenchConfig): Promise<ProfileDResult
  * Profile E: Fallback under Rate Limiting
  */
 export declare function runProfileE(config: BenchConfig, count?: number): Promise<ProfileEResult>;
+/**
+ * Profile F: 3-Way Parallel Comparison
+ * Multi-call strategy via run endpoint POST /gateway/v1/combos/:name/run
+ */
+export declare function runProfileF(config: BenchConfig, count?: number): Promise<ProfileFResult>;
+/**
+ * Profile G: Synthesis Orchestrator
+ * Multi-candidate fan-out with randomized anonymized labels and synthesizer step
+ */
+export declare function runProfileG(config: BenchConfig, count?: number): Promise<ProfileGResult>;
+/**
+ * Profile H: 3-Stage Pipeline
+ * Sequential pipeline with input templating and repair handling
+ */
+export declare function runProfileH(config: BenchConfig, count?: number): Promise<ProfileHResult>;
+/**
+ * Profile I: Weighted Load Balancing across Multiple Accounts
+ * Single-result routing verifying target selection and smooth distribution
+ */
+export declare function runProfileI(config: BenchConfig, count?: number, concurrency?: number): Promise<ProfileIResult>;
 //# sourceMappingURL=profiles.d.ts.map

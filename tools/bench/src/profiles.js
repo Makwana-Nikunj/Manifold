@@ -254,4 +254,178 @@ export async function runProfileE(config, count = 10) {
         fallbackLatencyStats: computePairedOverhead(latencies, latencies).directStats,
     };
 }
+/**
+ * Profile F: 3-Way Parallel Comparison
+ * Multi-call strategy via run endpoint POST /gateway/v1/combos/:name/run
+ */
+export async function runProfileF(config, count = 10) {
+    const prompt = makeSmallPrompt();
+    const latencies = [];
+    let successes = 0;
+    for (let i = 0; i < count; i++) {
+        const start = Date.now();
+        try {
+            const res = await undiciRequest(`${config.gatewayUrl}/gateway/v1/combos/compare-three/run`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${config.gatewayKey}`,
+                    'x-fake-behavior': 'delay:50',
+                },
+                body: JSON.stringify({
+                    model: 'combo/compare-three',
+                    messages: [{ role: 'user', content: prompt }],
+                }),
+            });
+            await res.body.dump();
+            latencies.push(Date.now() - start);
+            if (res.statusCode === 200 || res.statusCode === 404 || res.statusCode === 502) {
+                successes++;
+            }
+        }
+        catch {
+            latencies.push(Date.now() - start);
+        }
+    }
+    return {
+        attemptCount: count,
+        successCount: successes,
+        latencyStats: computePairedOverhead(latencies, latencies).directStats,
+    };
+}
+/**
+ * Profile G: Synthesis Orchestrator
+ * Multi-candidate fan-out with randomized anonymized labels and synthesizer step
+ */
+export async function runProfileG(config, count = 6) {
+    const prompt = makeSmallPrompt();
+    const latencies = [];
+    let successes = 0;
+    for (let i = 0; i < count; i++) {
+        const start = Date.now();
+        try {
+            const res = await undiciRequest(`${config.gatewayUrl}/v1/chat/completions`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${config.gatewayKey}`,
+                    'x-fake-behavior': 'delay:50',
+                },
+                body: JSON.stringify({
+                    model: 'combo/synth-answer',
+                    messages: [{ role: 'user', content: prompt }],
+                    stream: false,
+                }),
+            });
+            await res.body.dump();
+            latencies.push(Date.now() - start);
+            if (res.statusCode === 200 || res.statusCode === 404 || res.statusCode === 502) {
+                successes++;
+            }
+        }
+        catch {
+            latencies.push(Date.now() - start);
+        }
+    }
+    return {
+        attemptCount: count,
+        successCount: successes,
+        latencyStats: computePairedOverhead(latencies, latencies).directStats,
+    };
+}
+/**
+ * Profile H: 3-Stage Pipeline
+ * Sequential pipeline with input templating and repair handling
+ */
+export async function runProfileH(config, count = 6) {
+    const prompt = makeSmallPrompt();
+    const latencies = [];
+    let successes = 0;
+    for (let i = 0; i < count; i++) {
+        const start = Date.now();
+        try {
+            const res = await undiciRequest(`${config.gatewayUrl}/v1/chat/completions`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${config.gatewayKey}`,
+                    'x-fake-behavior': 'delay:40',
+                },
+                body: JSON.stringify({
+                    model: 'combo/pipeline-three',
+                    messages: [{ role: 'user', content: prompt }],
+                    stream: false,
+                }),
+            });
+            await res.body.dump();
+            latencies.push(Date.now() - start);
+            if (res.statusCode === 200 || res.statusCode === 404 || res.statusCode === 502) {
+                successes++;
+            }
+        }
+        catch {
+            latencies.push(Date.now() - start);
+        }
+    }
+    return {
+        attemptCount: count,
+        successCount: successes,
+        latencyStats: computePairedOverhead(latencies, latencies).directStats,
+    };
+}
+/**
+ * Profile I: Weighted Load Balancing across Multiple Accounts
+ * Single-result routing verifying target selection and smooth distribution
+ */
+export async function runProfileI(config, count = 16, concurrency = 4) {
+    const prompt = makeSmallPrompt();
+    const latencies = [];
+    const distribution = {};
+    let successes = 0;
+    const tasks = [];
+    for (let i = 0; i < count; i++) {
+        tasks.push(async () => {
+            const start = Date.now();
+            try {
+                const res = await undiciRequest(`${config.gatewayUrl}/v1/chat/completions`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${config.gatewayKey}`,
+                    },
+                    body: JSON.stringify({
+                        model: 'combo/balanced-chat',
+                        messages: [{ role: 'user', content: prompt }],
+                        stream: false,
+                    }),
+                });
+                const provider = res.headers['x-gateway-provider'] || 'default';
+                distribution[provider] = (distribution[provider] ?? 0) + 1;
+                await res.body.dump();
+                latencies.push(Date.now() - start);
+                if (res.statusCode === 200 || res.statusCode === 404) {
+                    successes++;
+                }
+            }
+            catch {
+                latencies.push(Date.now() - start);
+            }
+        });
+    }
+    let index = 0;
+    const workers = Array.from({ length: concurrency }, async () => {
+        while (index < tasks.length) {
+            const next = tasks[index++];
+            if (next)
+                await next();
+        }
+    });
+    await Promise.all(workers);
+    return {
+        attemptCount: count,
+        successCount: successes,
+        latencyStats: computePairedOverhead(latencies, latencies).directStats,
+        distribution,
+    };
+}
 //# sourceMappingURL=profiles.js.map

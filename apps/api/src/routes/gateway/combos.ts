@@ -74,7 +74,11 @@ export async function gatewayComboRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const { request: validatedReq } = validateChatCompletionRequest(request.body);
+      const bodyWithModel =
+        request.body && typeof request.body === 'object' && !('model' in request.body)
+          ? { model: `combo/${name}`, ...(request.body as Record<string, unknown>) }
+          : request.body;
+      const { request: validatedReq } = validateChatCompletionRequest(bodyWithModel);
       const strategyName = combo.strategy;
       const orchestrator = defaultOrchestratorRegistry.get(strategyName);
 

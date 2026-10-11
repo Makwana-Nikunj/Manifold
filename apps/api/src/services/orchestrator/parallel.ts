@@ -4,6 +4,8 @@ import { defaultAttemptRunner, MIN_ATTEMPT_BUDGET_MS } from '../attempt-runner.j
 import { defaultConcurrencyLimiter } from '../concurrency-limiter.js';
 import { calculateActualCost } from '../cost-calculator.js';
 import type { RouteCandidate } from '../planner-types.js';
+import { getPreset } from '../../providers/presets.js';
+import type { ProviderPreset } from '../../providers/types.js';
 import type { Orchestrator, OrchestratorRunResult, OrchestratorStepResult, RunContext } from './types.js';
 
 export interface ParallelCompareConfig {
@@ -74,19 +76,26 @@ export class ParallelCompareOrchestrator implements Orchestrator {
       }
 
       if (targetAccount) {
+        let preset: ProviderPreset;
+        try {
+          preset = getPreset(row.provider);
+        } catch {
+          preset = {
+            id: row.provider,
+            displayName: row.provider.toUpperCase(),
+            baseUrl: `https://api.${row.provider}.com`,
+            authHeader: 'bearer',
+            suggestedModels: [row.modelId],
+          };
+        }
+
         executableCandidates.push({
           provider: row.provider,
           modelId: row.modelId,
           group: row.group,
           weight: row.weight ?? 1,
           account: targetAccount,
-          preset: {
-            id: row.provider,
-            displayName: row.provider.toUpperCase(),
-            baseUrl: `https://api.${row.provider}.com`,
-            authHeader: 'bearer',
-            suggestedModels: [row.modelId],
-          },
+          preset,
         });
       }
     }

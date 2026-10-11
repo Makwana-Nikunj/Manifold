@@ -24,7 +24,7 @@ import { gatewayComboRoutes } from './routes/gateway/combos.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-export async function buildServer() {
+export async function buildServer(opts?: { rateLimitMax?: number }) {
   const config = getConfig();
 
   const server: FastifyInstance = Fastify({
@@ -63,8 +63,11 @@ export async function buildServer() {
   });
 
   // Global rate limiting
+  const envMax = process.env['GLOBAL_RATE_LIMIT_MAX']
+    ? parseInt(process.env['GLOBAL_RATE_LIMIT_MAX'], 10)
+    : undefined;
   await server.register(fastifyRateLimit, {
-    max: 100,
+    max: opts?.rateLimitMax ?? envMax ?? 100,
     timeWindow: '1 minute',
     allowList: [],
     keyGenerator: (request) => {

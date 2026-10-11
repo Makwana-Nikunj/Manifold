@@ -158,3 +158,49 @@ pg_dump -Fc "$DATABASE_URL_DIRECT" | gpg -c > backup-$(date +%Y%m%d).dump.gpg
 ### Q: Why did an admin login fail with 429?
 
 - Progressive lockout triggers after 5 consecutive failed login attempts (30s lockout, doubling up to 15 minutes). Wait for the `Retry-After` header interval to expire.
+
+---
+
+## 8. Budget Management & Cost Controls
+
+### 8.1 Budget Enforcement Rules
+- **Per-Request Limits (`max_cost_per_request`):** Calculated pre-flight against known pricing (`model.priceInputPerMtok`, `priceOutputPerMtok`). If the theoretical maximum exceeds the limit, the request is blocked before any upstream invocation (`400 request_exceeds_budget`).
+- **Windowed Limits (`max_cost_per_window`):** Sliding window (default 3600s, max 30 days) tracks in-memory spent + reserved currency. Saturated window returns `429 budget_exceeded` with `Retry-After` seconds indicating window reset.
+- **Unknown Prices (`on_unknown_price`):**
+  - `block` (default): Prevents execution if any target in the active path lacks pricing data (`400 unknown_price_blocked`).
+  - `allow_and_flag`: Permits execution, logs warning, and flags cost as `unknown` in usage records without fabricating numbers.
+
+### 8.2 Emergency Budget Window Reset
+If a combo's windowed budget is exhausted and emergency traffic must be unblocked:
+1. Increase `max_cost_per_window` or shorten `window_seconds` via admin dashboard or `PATCH /api/admin/combos/:id`.
+2. The in-memory window recalculates remaining capacity on the next request.
+
+---
+
+## 9. Boot Hydration Semantics
+
+### 9.1 Restart Behavior
+When the gateway starts or restarts:
+1. `hydrateBudgetLedger` executes a single aggregate SQL query over `usage_events` from the last 24 hours:
+   ```sql
+   SELECT combo_id, SUM(cost_amount) as total_cost, SUM(tokens_in + tokens_out) as total_tokens
+   FROM usage_events
+   WHERE ts >= NOW() - INTERVAL '24 hours'
+   GROUP BY combo_id;
+   ```
+2. In-memory window states are initialized with these baseline values.
+3. **Approximation note:** This hydration is approximate. If in-memory ring buffers dropped events prior to flush, or if a custom window is shorter than 24 hours, the hydrated balance errs on the side of safety by preventing budget amnesia.
+
+---
+
+## 10. Strategy Rollback & Feature Flag
+
+### 10.1 `ENABLE_NEW_STRATEGIES` Kill Switch
+All Tier 1 ordering strategies (`weighted`, `round_robin`, `least_in_flight`, `p2c`, `cost_optimized`, `smart`) and Tier 3 multi-call orchestrators (`parallel_compare`, `synthesis`, `pipeline`) are guarded by `ENABLE_NEW_STRATEGIES`:
+- **Default:** `false` (in strict v1.0.0 mode).
+- **Rollback:** Set `ENABLE_NEW_STRATEGIES=false` in Render environment variables and redeploy.
+- **Rollback Behavior:**
+  - All existing combos automatically revert to single-candidate `priority` fallback routing.
+  - Multi-call run endpoints (`/gateway/v1/combos/:name/run`) return HTTP 503 strategy disabled.
+  - Public routes (`/v1/chat/completions`, `/v1/models`) continue functioning with 100% v1.0.0 OpenAI compatibility.
+
