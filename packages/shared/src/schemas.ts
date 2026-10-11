@@ -99,6 +99,13 @@ export const GatewayKeyFormatSchema = z
     'Gateway key must be in format: gw_<env>_<id>_<secret>',
   );
 
+export const KeyScopeSchema = z.object({
+  allowedModels: z.array(z.string()).optional(),
+  allowedCombos: z.array(z.string()).optional(),
+});
+
+export type KeyScope = z.infer<typeof KeyScopeSchema>;
+
 // ---------------------------------------------------------------------------
 // OpenAI API Contract Constants & Field Sets (§6.14)
 // ---------------------------------------------------------------------------

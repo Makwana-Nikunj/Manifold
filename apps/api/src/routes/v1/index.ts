@@ -1,11 +1,17 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { KeyScope } from '@manifold/shared';
 import { ErrorCode } from '@manifold/shared';
 import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { healthTracker, logger } from '../../observability/index.js';
 import { OpenAICompatAdapter } from '../../providers/openai-compat-adapter.js';
 import { defaultConcurrencyLimiter } from '../../services/concurrency-limiter.js';
-import { resolveModelRoute } from '../../services/router.js';
+import {
+  defaultHealthState,
+  isComboAllowedByKeyScope,
+  isModelAllowedByKeyScope,
+  resolveModelRoute,
+} from '../../services/router.js';
 import { getSnapshotManager } from '../../snapshot/index.js';
 import { validateChatCompletionRequest } from './validation.js';
 
@@ -24,7 +30,6 @@ const UNSUPPORTED_ENDPOINTS = [
   '/v1/threads/*',
 ];
 
-const DEFAULT_GLOBAL_DEADLINE_MS = 60_000;
 const MIN_ATTEMPT_BUDGET_MS = 2_000;
 const CONNECT_TIMEOUT_MS = 10_000;
 
@@ -62,11 +67,11 @@ export async function v1Routes(fastify: FastifyInstance) {
     });
   }
 
-  // 3. GET /v1/models — lists canonical model names visible to caller (§3.9, §6.14)
+  // 3. GET /v1/models — lists canonical model names visible to caller (§3.9, §4.10, §6.14)
   fastify.get(
     '/v1/models',
     { preHandler: authenticateGatewayKey },
-    async (_request: FastifyRequest, reply: FastifyReply) => {
+    async (request: FastifyRequest, reply: FastifyReply) => {
       const snapshot = getSnapshotManager()?.getSnapshot();
       if (!snapshot) {
         throw new GatewayError({
@@ -76,34 +81,38 @@ export async function v1Routes(fastify: FastifyInstance) {
         });
       }
 
+      const keyScope = request.gatewayKey?.scope as KeyScope | null;
       const modelList: Array<{ id: string; object: string; created: number; owned_by: string }> =
         [];
 
       // Add combos
       for (const [comboName, combo] of snapshot.combos) {
-        if (combo.enabled) {
-          modelList.push({
-            id: `combo/${comboName}`,
-            object: 'model',
-            created: Math.floor(combo.createdAt.getTime() / 1000),
-            owned_by: 'manifold',
-          });
-        }
+        if (!combo.enabled) continue;
+        const canonicalId = `combo/${comboName}`;
+        if (!isComboAllowedByKeyScope(comboName, keyScope)) continue;
+
+        modelList.push({
+          id: canonicalId,
+          object: 'model',
+          created: Math.floor(combo.createdAt.getTime() / 1000),
+          owned_by: 'manifold',
+        });
       }
 
       // Add canonical provider/model pairs
       for (const [canonicalId, model] of snapshot.models) {
-        if (model.enabled) {
-          modelList.push({
-            id: canonicalId,
-            object: 'model',
-            created: Math.floor(model.createdAt.getTime() / 1000),
-            owned_by: model.provider,
-          });
-        }
+        if (!model.enabled) continue;
+        if (!isModelAllowedByKeyScope(canonicalId, keyScope)) continue;
+
+        modelList.push({
+          id: canonicalId,
+          object: 'model',
+          created: Math.floor(model.createdAt.getTime() / 1000),
+          owned_by: model.provider,
+        });
       }
 
-      return reply.status(200).send({
+      return await reply.status(200).send({
         object: 'list',
         data: modelList,
       });
@@ -125,11 +134,21 @@ export async function v1Routes(fastify: FastifyInstance) {
         });
       }
 
+      const keyScope = request.gatewayKey?.scope as KeyScope | null;
+
       if (modelId.startsWith('combo/')) {
         const comboName = modelId.slice(6);
         const combo = snapshot.combos.get(comboName);
         if (combo && combo.enabled) {
-          return reply.status(200).send({
+          if (!isComboAllowedByKeyScope(comboName, keyScope)) {
+            throw new GatewayError({
+              code: ErrorCode.FORBIDDEN_MODEL,
+              message: `Gateway API key is not authorized to access combo '${modelId}'`,
+              status: 403,
+            });
+          }
+
+          return await reply.status(200).send({
             id: modelId,
             object: 'model',
             created: Math.floor(combo.createdAt.getTime() / 1000),
@@ -139,7 +158,15 @@ export async function v1Routes(fastify: FastifyInstance) {
       } else {
         const model = snapshot.models.get(modelId);
         if (model && model.enabled) {
-          return reply.status(200).send({
+          if (!isModelAllowedByKeyScope(modelId, keyScope)) {
+            throw new GatewayError({
+              code: ErrorCode.FORBIDDEN_MODEL,
+              message: `Gateway API key is not authorized to access model '${modelId}'`,
+              status: 403,
+            });
+          }
+
+          return await reply.status(200).send({
             id: modelId,
             object: 'model',
             created: Math.floor(model.createdAt.getTime() / 1000),
@@ -179,16 +206,31 @@ export async function v1Routes(fastify: FastifyInstance) {
           });
         }
 
-        // Plan routing candidates (§6.4)
-        const routePlan = resolveModelRoute(validatedReq.model, snapshot);
+        const noRetryHeader = request.headers['x-gateway-no-retry'] === '1';
+        const keyScope = request.gatewayKey?.scope as KeyScope | null;
+
+        // Plan routing candidates (§6.4, §6.7, Task 4.5)
+        const routePlan = resolveModelRoute(
+          validatedReq.model,
+          snapshot,
+          defaultHealthState,
+          validatedReq,
+          {
+            now: startTime,
+            noRetryHeader,
+            keyScope,
+          },
+        );
         const candidates = routePlan.candidates;
+        const globalDeadline = startTime + routePlan.policy.deadlineMs;
+        const ttftTimeout = routePlan.policy.ttftTimeoutMs;
 
         const requestSignal = request.abortController?.signal ?? new AbortController().signal;
-        const globalDeadline = startTime + DEFAULT_GLOBAL_DEADLINE_MS;
 
         let attemptCount = 0;
         let lastError: unknown = null;
         let lastErrorCategory = 'unknown';
+        let totalJitterSleepMs = 0;
 
         for (const candidate of candidates) {
           const now = Date.now();
@@ -203,12 +245,13 @@ export async function v1Routes(fastify: FastifyInstance) {
           }
 
           attemptCount++;
-          const attemptTimeout = Math.min(CONNECT_TIMEOUT_MS, remainingTime);
+          const maxAttemptTime = validatedReq.stream ? ttftTimeout : 45_000;
+          const attemptTimeout = Math.min(CONNECT_TIMEOUT_MS, maxAttemptTime, remainingTime);
           const attemptController = new AbortController();
 
           // Link request abort and timeout
           const timeoutId = setTimeout(() => {
-            attemptController.abort('Attempt timeout');
+            attemptController.abort(new Error('Attempt timeout'));
           }, attemptTimeout);
           timeoutId.unref();
 
@@ -260,6 +303,8 @@ export async function v1Routes(fastify: FastifyInstance) {
                 'Inference completion delivered successfully',
               );
 
+              defaultHealthState.recordSuccess(candidate.account.id);
+
               return await reply.status(200).send(result.data);
             }
 
@@ -271,6 +316,7 @@ export async function v1Routes(fastify: FastifyInstance) {
 
             // Stream commit point reached!
             clearTimeout(timeoutId);
+            defaultHealthState.recordSuccess(candidate.account.id);
 
             const servingProvider = result.servingProvider;
             const servingModel = result.servingModel;
@@ -366,6 +412,16 @@ export async function v1Routes(fastify: FastifyInstance) {
             lastError = err;
             lastErrorCategory = classified.category;
 
+            // Record cooldown / failure in HealthState (§6.7)
+            if (classified.category === 'rate_limited') {
+              defaultHealthState.recordRateLimit(
+                candidate.account.id,
+                classified.retryAfterSeconds,
+              );
+            } else {
+              defaultHealthState.recordFailure(candidate.account.id, classified.category);
+            }
+
             // Non-retryable errors (e.g. client error) fail immediately without fallback
             if (!classified.retryable) {
               throw new GatewayError({
@@ -376,6 +432,23 @@ export async function v1Routes(fastify: FastifyInstance) {
                 message: classified.message,
                 status: classified.statusCode ?? 400,
               });
+            }
+
+            // In-request retry jitter (§6.7): up to 250ms, cumulative capped at 500ms
+            if (classified.category === 'rate_limited' && totalJitterSleepMs < 500) {
+              const remainingBeforeJitter = globalDeadline - Date.now();
+              const maxJitter = Math.min(
+                250,
+                500 - totalJitterSleepMs,
+                Math.max(0, remainingBeforeJitter - MIN_ATTEMPT_BUDGET_MS),
+              );
+              if (maxJitter > 0) {
+                const sleepMs = Math.floor(Math.random() * maxJitter);
+                totalJitterSleepMs += sleepMs;
+                await new Promise((r) => {
+                  setTimeout(r, sleepMs);
+                });
+              }
             }
 
             // Log fallback attempt
@@ -394,12 +467,15 @@ export async function v1Routes(fastify: FastifyInstance) {
 
         // All candidates failed before commit (§6.7)
         if (lastErrorCategory === 'rate_limited') {
+          const retryAfterSec = defaultHealthState.getSoonestCooldownExpirySeconds(
+            candidates.map((c) => c.account.id),
+          );
           throw new GatewayError({
             code: ErrorCode.ALL_CANDIDATES_RATE_LIMITED,
             message: 'All eligible provider accounts are currently rate limited',
             status: 429,
             retryable: true,
-            retryAfter: 30,
+            retryAfter: retryAfterSec,
           });
         }
 

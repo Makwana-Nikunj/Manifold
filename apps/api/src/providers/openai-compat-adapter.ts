@@ -346,15 +346,22 @@ export class OpenAICompatAdapter implements ProviderAdapter {
   }
 
   public classifyError(err: unknown, statusCode?: number, responseBody?: string): ClassifiedError {
-    const errorObj = err as {
+    const errorObj = (typeof err === 'object' && err !== null ? err : {}) as {
       statusCode?: number;
       message?: string;
       rawText?: string;
       body?: Record<string, unknown>;
+      name?: string;
     };
 
     const status = statusCode ?? errorObj.statusCode;
-    const message = errorObj.message ?? responseBody ?? errorObj.rawText ?? 'Upstream error';
+    let message: string;
+    if (typeof err === 'string') {
+      message = err;
+    } else {
+      message =
+        errorObj.message ?? responseBody ?? errorObj.rawText ?? errorObj.name ?? 'Upstream error';
+    }
 
     if (message.includes('Preamble overflow')) {
       return {
@@ -400,9 +407,32 @@ export class OpenAICompatAdapter implements ProviderAdapter {
       };
     }
 
-    if (message.includes('abort') || message.includes('timeout')) {
+    const lower = message.toLowerCase();
+    const errName = errorObj.name?.toLowerCase() ?? '';
+    if (
+      lower.includes('abort') ||
+      lower.includes('timeout') ||
+      errName.includes('abort') ||
+      errName.includes('timeout')
+    ) {
       return {
         category: 'timeout',
+        retryable: true,
+        message,
+      };
+    }
+
+    if (
+      lower.includes('other side closed') ||
+      lower.includes('econnreset') ||
+      lower.includes('und_err_socket') ||
+      lower.includes('socket hang up') ||
+      lower.includes('premature close') ||
+      lower.includes('econnrefused') ||
+      lower.includes('network error')
+    ) {
+      return {
+        category: 'server_error',
         retryable: true,
         message,
       };

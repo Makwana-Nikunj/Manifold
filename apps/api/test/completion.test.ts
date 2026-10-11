@@ -1,5 +1,5 @@
 import { createFakeUpstreamServer } from '@manifold/fake-upstream';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import OpenAI from 'openai';
 import { Secret } from '@manifold/shared';
 import { loadConfig } from '../src/config/index.js';
@@ -7,6 +7,7 @@ import { healthTracker } from '../src/observability/index.js';
 import { PRESETS } from '../src/providers/presets.js';
 import { buildServer } from '../src/server.js';
 import { generateGatewayKey } from '../src/services/key-service.js';
+import { defaultHealthState } from '../src/services/router.js';
 import { setSnapshotManager, SnapshotManager } from '../src/snapshot/index.js';
 import type { ConfigSnapshot } from '../src/snapshot/manager.js';
 
@@ -138,6 +139,11 @@ describe('Phase 3: Authenticated Completions & Upstream Integration', () => {
   afterAll(async () => {
     await server.close();
     await fakeUpstream.close();
+  });
+
+  beforeEach(() => {
+    defaultHealthState.reset();
+    fakeUpstream.resetConfig();
   });
 
   it('GET /v1/models requires gateway authentication', async () => {

@@ -9,6 +9,7 @@ export interface FakeBehaviorConfig {
   preambleOverflow?: boolean;
   slowFirstEventMs?: number;
   midStreamDisconnect?: boolean;
+  accountOverrides?: Record<string, FakeBehaviorConfig>;
 }
 
 /**
@@ -25,7 +26,9 @@ export function createFakeUpstreamServer(port = 0): Promise<{
   let activeConfig: FakeBehaviorConfig = {};
 
   const server = http.createServer((req, res) => {
-    void handleRequest(req, res);
+    req.on('error', () => {});
+    res.on('error', () => {});
+    void handleRequest(req, res).catch(() => {});
   });
 
   async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -34,6 +37,16 @@ export function createFakeUpstreamServer(port = 0): Promise<{
     // Parse behavior overrides from headers or activeConfig
     const behaviorHeader = req.headers['x-fake-behavior'] as string | undefined;
     const config: FakeBehaviorConfig = { ...activeConfig };
+
+    // Apply account-specific overrides if configured
+    if (activeConfig.accountOverrides) {
+      const authHeader = (req.headers['authorization'] as string | undefined) ?? '';
+      const rawKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader;
+      const override = activeConfig.accountOverrides[rawKey];
+      if (override) {
+        Object.assign(config, override);
+      }
+    }
 
     if (behaviorHeader) {
       const parts = behaviorHeader.split(';');
@@ -52,6 +65,9 @@ export function createFakeUpstreamServer(port = 0): Promise<{
 
     if (config.delayMs && config.delayMs > 0) {
       await new Promise((r) => setTimeout(r, config.delayMs));
+      if (req.destroyed || res.destroyed || res.writableEnded) {
+        return;
+      }
     }
 
     // 1. Injected status code
@@ -96,8 +112,12 @@ export function createFakeUpstreamServer(port = 0): Promise<{
 
     // Read body
     let rawBody = '';
-    for await (const chunk of req) {
-      rawBody += String(chunk);
+    try {
+      for await (const chunk of req) {
+        rawBody += String(chunk);
+      }
+    } catch {
+      return;
     }
 
     let parsedBody: Record<string, unknown> = {};
@@ -187,7 +207,8 @@ export function createFakeUpstreamServer(port = 0): Promise<{
       );
 
       if (config.midStreamDisconnect) {
-        // Forcefully destroy socket to simulate mid-stream disconnect
+        // Allow the first chunks to reach undici and trigger stream commit point (§6.6)
+        await new Promise((r) => setTimeout(r, 100));
         req.socket.destroy();
         return;
       }
