@@ -18,5 +18,10 @@
     "exactOptionalPropertyTypes": false,
     "noFallthroughCasesInSwitch": true
   },
-  "references": [{ "path": "packages/shared" }, { "path": "apps/api" }, { "path": "apps/web" }]
+  "references": [
+    { "path": "packages/shared" },
+    { "path": "apps/api" },
+    { "path": "apps/web" },
+    { "path": "tools/fake-upstream" }
+  ]
 }

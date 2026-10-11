@@ -1,0 +1,417 @@
+import { request as undiciRequest } from 'undici';
+import type { ValidatedChatRequest } from '../routes/v1/validation.js';
+import type {
+  CallContext,
+  ClassifiedError,
+  ProviderAdapter,
+  ProviderPreset,
+  UpstreamResult,
+} from './types.js';
+
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MB
+const PREAMBLE_MAX_EVENTS = 8;
+const PREAMBLE_MAX_BYTES = 16 * 1024; // 16 KB
+
+interface SseChunkDelta {
+  content?: string | null;
+  reasoning_content?: string | null;
+  reasoning?: string | null;
+  tool_calls?: unknown[];
+}
+
+interface SseChunkChoice {
+  delta?: SseChunkDelta;
+  finish_reason?: string | null;
+}
+
+interface SseChunkPayload {
+  choices?: SseChunkChoice[];
+  usage?: Record<string, unknown> | null;
+}
+
+/**
+ * Checks whether an SSE event contains the first meaningful completion content.
+ * §6.6: content, reasoning delta, tool-call delta, or finish_reason.
+ */
+function isMeaningfulEvent(payload: SseChunkPayload): boolean {
+  if (!payload.choices || payload.choices.length === 0) {
+    return false;
+  }
+
+  const choice = payload.choices[0];
+  if (!choice) return false;
+
+  if (choice.finish_reason !== null && choice.finish_reason !== undefined) {
+    return true;
+  }
+
+  const delta = choice.delta;
+  if (!delta) return false;
+
+  if (typeof delta.content === 'string' && delta.content.length > 0) {
+    return true;
+  }
+
+  if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+    return true;
+  }
+
+  if (typeof delta.reasoning === 'string' && delta.reasoning.length > 0) {
+    return true;
+  }
+
+  if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+    return true;
+  }
+
+  return false;
+}
+
+export class UpstreamHttpError extends Error {
+  public readonly statusCode: number;
+  public readonly body?: Record<string, unknown>;
+  public readonly rawText?: string;
+  public readonly isErrorPayload?: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      statusCode: number;
+      body?: Record<string, unknown>;
+      rawText?: string;
+      isErrorPayload?: boolean;
+    },
+  ) {
+    super(message);
+    this.name = 'UpstreamHttpError';
+    this.statusCode = options.statusCode;
+    this.body = options.body;
+    this.rawText = options.rawText;
+    this.isErrorPayload = options.isErrorPayload;
+  }
+}
+
+export class OpenAICompatAdapter implements ProviderAdapter {
+  public readonly id = 'openai-compat';
+
+  public async chat(
+    req: ValidatedChatRequest,
+    preset: ProviderPreset,
+    ctx: CallContext,
+  ): Promise<UpstreamResult> {
+    const servingProvider = preset.id;
+    const servingModel =
+      ctx.modelId ??
+      (req.model.includes('/') ? req.model.slice(req.model.indexOf('/') + 1) : req.model);
+
+    // 1. Prepare request body according to preset quirks
+    const outboundBody: Record<string, unknown> = { ...req };
+    outboundBody['model'] = servingModel;
+
+    // Role mapping quirk
+    if (preset.quirks?.noDeveloperRole && Array.isArray(outboundBody['messages'])) {
+      outboundBody['messages'] = (
+        outboundBody['messages'] as Array<{ role: string; [key: string]: unknown }>
+      ).map((m) => (m.role === 'developer' ? { ...m, role: 'system' } : m));
+    }
+
+    // Reasoning effort quirk
+    if (preset.quirks?.noReasoningEffort) {
+      delete outboundBody['reasoning_effort'];
+    }
+
+    // Always request usage upstream for streaming metering (§6.6)
+    if (req.stream && !preset.quirks?.noStreamOptions) {
+      outboundBody['stream_options'] = { include_usage: true };
+    }
+
+    // 2. Prepare headers
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: req.stream ? 'text/event-stream' : 'application/json',
+    };
+
+    const rawApiKey = ctx.apiKey.unwrap();
+    if (preset.authHeader === 'x-api-key') {
+      headers['x-api-key'] = rawApiKey;
+    } else {
+      headers['Authorization'] = `Bearer ${rawApiKey}`;
+    }
+
+    const targetUrl = `${preset.baseUrl.replace(/\/$/, '')}/chat/completions`;
+
+    // 3. Dispatch HTTP request with undici
+    const response = await undiciRequest(targetUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(outboundBody),
+      signal: ctx.signal,
+    });
+
+    const statusCode = response.statusCode;
+
+    // 4. Handle non-streaming responses
+    if (!req.stream) {
+      const rawText = await response.body.text();
+      if (rawText.length > MAX_RESPONSE_BYTES) {
+        throw new Error(`Response size exceeded 10 MB limit (${rawText.length} bytes)`);
+      }
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        throw new Error(
+          `Upstream returned non-JSON body on HTTP ${statusCode}: ${rawText.slice(0, 200)}`,
+        );
+      }
+
+      if (statusCode < 200 || statusCode >= 300) {
+        throw new UpstreamHttpError(`Upstream returned HTTP ${statusCode}`, {
+          statusCode,
+          body: parsed,
+          rawText,
+        });
+      }
+
+      if (parsed['error']) {
+        throw new UpstreamHttpError('Upstream returned error payload inside HTTP 200', {
+          statusCode: 200,
+          body: parsed,
+          rawText,
+          isErrorPayload: true,
+        });
+      }
+
+      if (parsed['model'] !== undefined) {
+        parsed['model'] = servingModel;
+      }
+
+      ctx.onCommit?.(servingProvider, servingModel);
+
+      return {
+        type: 'json',
+        statusCode,
+        data: parsed,
+        servingProvider,
+        servingModel,
+      };
+    }
+
+    // 5. Handle streaming responses with preamble buffer and commit semantics
+    if (statusCode < 200 || statusCode >= 300) {
+      const errText = await response.body.text();
+      throw new UpstreamHttpError(`Upstream streaming returned HTTP ${statusCode}`, {
+        statusCode,
+        rawText: errText,
+      });
+    }
+
+    const generator = this.processStream(response.body, servingProvider, servingModel, ctx);
+
+    return {
+      type: 'stream',
+      statusCode: 200,
+      bodyStream: generator,
+      servingProvider,
+      servingModel,
+    };
+  }
+
+  private async *processStream(
+    bodyStream: AsyncIterable<Uint8Array | string>,
+    _servingProvider: string,
+    _servingModel: string,
+    ctx: CallContext,
+  ): AsyncIterable<string> {
+    let committed = false;
+    let preambleEventsCount = 0;
+    let preambleBytesCount = 0;
+    const preambleBuffer: string[] = [];
+    let buffer = '';
+
+    const decoder = new TextDecoder('utf-8');
+
+    for await (const chunk of bodyStream) {
+      const chunkText = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+      buffer += chunkText.replaceAll('\r\n', '\n');
+
+      let eventEndIdx: number;
+      while ((eventEndIdx = buffer.indexOf('\n\n')) !== -1) {
+        const rawEvent = buffer.slice(0, eventEndIdx);
+        buffer = buffer.slice(eventEndIdx + 2);
+
+        const trimmed = rawEvent.trim();
+        if (trimmed === '') {
+          continue;
+        }
+
+        // Forward SSE comments only after commit (keep-alives)
+        if (trimmed.startsWith(':')) {
+          if (committed) {
+            yield `${rawEvent}\n\n`;
+          }
+          continue;
+        }
+
+        // Extract data content from event lines
+        const lines = rawEvent.split('\n');
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          const lTrim = line.trim();
+          if (lTrim.startsWith('data:')) {
+            dataLines.push(lTrim.slice(5).trim());
+          }
+        }
+
+        if (dataLines.length === 0) {
+          if (committed) {
+            yield `${rawEvent}\n\n`;
+          }
+          continue;
+        }
+
+        const dataContent = dataLines.join('\n');
+
+        // End of stream marker
+        if (dataContent === '[DONE]') {
+          if (!committed) {
+            committed = true;
+            for (const item of preambleBuffer) {
+              yield item;
+            }
+          }
+          yield 'data: [DONE]\n\n';
+          return;
+        }
+
+        let parsedPayload: SseChunkPayload | null = null;
+        try {
+          parsedPayload = JSON.parse(dataContent) as SseChunkPayload;
+        } catch {
+          if (!committed) {
+            throw new Error(`Upstream sent malformed SSE JSON: ${dataContent}`);
+          }
+        }
+
+        if (!committed) {
+          if (parsedPayload && isMeaningfulEvent(parsedPayload)) {
+            // Commit point reached!
+            committed = true;
+
+            // Flush buffered pre-commit preamble events
+            for (const bufferedItem of preambleBuffer) {
+              yield bufferedItem;
+            }
+            preambleBuffer.length = 0;
+
+            yield `${rawEvent}\n\n`;
+          } else {
+            // Hold non-meaningful event in preamble buffer
+            preambleEventsCount++;
+            preambleBytesCount += rawEvent.length;
+
+            if (
+              preambleEventsCount >= PREAMBLE_MAX_EVENTS ||
+              preambleBytesCount >= PREAMBLE_MAX_BYTES
+            ) {
+              throw new Error(
+                `Preamble overflow: ${preambleEventsCount} non-meaningful events or ${preambleBytesCount} bytes without content`,
+              );
+            }
+
+            preambleBuffer.push(`${rawEvent}\n\n`);
+          }
+        } else {
+          // After commit: strip unrequested usage chunk
+          if (
+            !ctx.clientRequestedUsage &&
+            parsedPayload?.usage &&
+            (!parsedPayload.choices || parsedPayload.choices.length === 0)
+          ) {
+            continue;
+          }
+
+          yield `${rawEvent}\n\n`;
+        }
+      }
+    }
+
+    if (!committed && preambleBuffer.length > 0) {
+      committed = true;
+      for (const item of preambleBuffer) {
+        yield item;
+      }
+    }
+  }
+
+  public classifyError(err: unknown, statusCode?: number, responseBody?: string): ClassifiedError {
+    const errorObj = err as {
+      statusCode?: number;
+      message?: string;
+      rawText?: string;
+      body?: Record<string, unknown>;
+    };
+
+    const status = statusCode ?? errorObj.statusCode;
+    const message = errorObj.message ?? responseBody ?? errorObj.rawText ?? 'Upstream error';
+
+    if (message.includes('Preamble overflow')) {
+      return {
+        category: 'upstream_malformed_stream',
+        retryable: true,
+        message,
+      };
+    }
+
+    if (status === 429) {
+      return {
+        category: 'rate_limited',
+        retryable: true,
+        message,
+        statusCode: 429,
+      };
+    }
+
+    if (status === 401 || status === 403) {
+      return {
+        category: 'auth_failed',
+        retryable: false,
+        message,
+        statusCode: status,
+      };
+    }
+
+    if (status === 400 || status === 422) {
+      return {
+        category: 'client_error',
+        retryable: false,
+        message,
+        statusCode: status,
+      };
+    }
+
+    if (status && status >= 500) {
+      return {
+        category: 'server_error',
+        retryable: true,
+        message,
+        statusCode: status,
+      };
+    }
+
+    if (message.includes('abort') || message.includes('timeout')) {
+      return {
+        category: 'timeout',
+        retryable: true,
+        message,
+      };
+    }
+
+    return {
+      category: 'unknown',
+      retryable: false,
+      message,
+    };
+  }
+}

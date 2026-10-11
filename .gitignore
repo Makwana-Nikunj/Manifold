@@ -8,6 +8,8 @@ dist/
 *.js.map
 **/test/*.js
 **/test/*.d.ts
+**/test/**/*.js
+**/test/**/*.d.ts
 **/*.config.js
 **/*.config.d.ts
 

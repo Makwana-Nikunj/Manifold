@@ -1,17 +1,13 @@
-/**
- * Inference API routes — /v1/*
- *
- * Phase 1: Stub routes that return proper 503 (config_unavailable)
- * until the snapshot is loaded and providers are configured.
- *
- * FR-4.12: Unimplemented endpoints return 404 unsupported_endpoint.
- * FR-10.3: Service never starts with empty or default configuration.
- */
-
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ErrorCode } from '@manifold/shared';
+import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
-import { healthTracker } from '../../observability/index.js';
+import { healthTracker, logger } from '../../observability/index.js';
+import { OpenAICompatAdapter } from '../../providers/openai-compat-adapter.js';
+import { defaultConcurrencyLimiter } from '../../services/concurrency-limiter.js';
+import { resolveModelRoute } from '../../services/router.js';
+import { getSnapshotManager } from '../../snapshot/index.js';
+import { validateChatCompletionRequest } from './validation.js';
 
 const UNSUPPORTED_ENDPOINTS = [
   '/v1/embeddings',
@@ -28,10 +24,15 @@ const UNSUPPORTED_ENDPOINTS = [
   '/v1/threads/*',
 ];
 
+const DEFAULT_GLOBAL_DEADLINE_MS = 60_000;
+const MIN_ATTEMPT_BUDGET_MS = 2_000;
+const CONNECT_TIMEOUT_MS = 10_000;
+
+const defaultAdapter = new OpenAICompatAdapter();
+
 export async function v1Routes(fastify: FastifyInstance) {
-  // Guard: supported /v1 routes require a loaded snapshot
+  // 1. Guard: Check unsupported endpoints and readiness
   fastify.addHook('onRequest', async (request, _reply) => {
-    // Unsupported routes return 404 regardless of snapshot availability
     const isUnsupported = UNSUPPORTED_ENDPOINTS.some(
       (prefix) =>
         request.url === prefix ||
@@ -45,43 +46,374 @@ export async function v1Routes(fastify: FastifyInstance) {
         message: 'Gateway configuration is not yet available. Please retry shortly.',
         retryable: true,
         retryAfter: 5,
+        status: 503,
       });
     }
   });
 
-  /**
-   * GET /v1/models — list available models
-   * Stub: will be implemented in Phase 3
-   */
-  fastify.get('/v1/models', async (_request, reply) => {
-    return reply.status(200).send({
-      object: 'list',
-      data: [],
-    });
-  });
-
-  /**
-   * POST /v1/chat/completions — chat completions
-   * Stub: will be implemented in Phase 3
-   */
-  fastify.post('/v1/chat/completions', async (_request, _reply) => {
-    throw new GatewayError({
-      code: ErrorCode.CONFIG_UNAVAILABLE,
-      message: 'Chat completions endpoint is not yet configured. Complete gateway setup first.',
-      retryable: true,
-      retryAfter: 10,
-    });
-  });
-
-  // Unsupported endpoints — explicit 404 instead of unpredictable behavior
+  // 2. Unsupported endpoints return explicit 404
   for (const path of UNSUPPORTED_ENDPOINTS) {
     fastify.all(path, async (request, _reply) => {
       throw new GatewayError({
         code: ErrorCode.UNSUPPORTED_ENDPOINT,
         message: `${request.method} ${request.url} is not supported by this gateway`,
+        status: 404,
       });
     });
   }
+
+  // 3. GET /v1/models — lists canonical model names visible to caller (§3.9, §6.14)
+  fastify.get(
+    '/v1/models',
+    { preHandler: authenticateGatewayKey },
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      const snapshot = getSnapshotManager()?.getSnapshot();
+      if (!snapshot) {
+        throw new GatewayError({
+          code: ErrorCode.CONFIG_UNAVAILABLE,
+          message: 'Gateway configuration is unavailable',
+          status: 503,
+        });
+      }
+
+      const modelList: Array<{ id: string; object: string; created: number; owned_by: string }> =
+        [];
+
+      // Add combos
+      for (const [comboName, combo] of snapshot.combos) {
+        if (combo.enabled) {
+          modelList.push({
+            id: `combo/${comboName}`,
+            object: 'model',
+            created: Math.floor(combo.createdAt.getTime() / 1000),
+            owned_by: 'manifold',
+          });
+        }
+      }
+
+      // Add canonical provider/model pairs
+      for (const [canonicalId, model] of snapshot.models) {
+        if (model.enabled) {
+          modelList.push({
+            id: canonicalId,
+            object: 'model',
+            created: Math.floor(model.createdAt.getTime() / 1000),
+            owned_by: model.provider,
+          });
+        }
+      }
+
+      return reply.status(200).send({
+        object: 'list',
+        data: modelList,
+      });
+    },
+  );
+
+  // 4. GET /v1/models/:modelId — retrieve single model (§6.14)
+  fastify.get(
+    '/v1/models/*',
+    { preHandler: authenticateGatewayKey },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const modelId = (request.params as { '*': string })['*'];
+      const snapshot = getSnapshotManager()?.getSnapshot();
+      if (!snapshot) {
+        throw new GatewayError({
+          code: ErrorCode.CONFIG_UNAVAILABLE,
+          message: 'Gateway configuration is unavailable',
+          status: 503,
+        });
+      }
+
+      if (modelId.startsWith('combo/')) {
+        const comboName = modelId.slice(6);
+        const combo = snapshot.combos.get(comboName);
+        if (combo && combo.enabled) {
+          return reply.status(200).send({
+            id: modelId,
+            object: 'model',
+            created: Math.floor(combo.createdAt.getTime() / 1000),
+            owned_by: 'manifold',
+          });
+        }
+      } else {
+        const model = snapshot.models.get(modelId);
+        if (model && model.enabled) {
+          return reply.status(200).send({
+            id: modelId,
+            object: 'model',
+            created: Math.floor(model.createdAt.getTime() / 1000),
+            owned_by: model.provider,
+          });
+        }
+      }
+
+      throw new GatewayError({
+        code: ErrorCode.MODEL_NOT_FOUND,
+        message: `Model '${modelId}' not found`,
+        status: 404,
+      });
+    },
+  );
+
+  // 5. POST /v1/chat/completions — streaming and non-streaming completions (§3.6, §3.7)
+  fastify.post(
+    '/v1/chat/completions',
+    { preHandler: authenticateGatewayKey },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const releaseSlot = defaultConcurrencyLimiter.acquire();
+      const startTime = Date.now();
+
+      try {
+        // Validate request against contract (§6.14)
+        const { request: validatedReq, ignoredFields } = validateChatCompletionRequest(
+          request.body,
+        );
+
+        const snapshot = getSnapshotManager()?.getSnapshot();
+        if (!snapshot) {
+          throw new GatewayError({
+            code: ErrorCode.CONFIG_UNAVAILABLE,
+            message: 'Gateway configuration is unavailable',
+            status: 503,
+          });
+        }
+
+        // Plan routing candidates (§6.4)
+        const routePlan = resolveModelRoute(validatedReq.model, snapshot);
+        const candidates = routePlan.candidates;
+
+        const requestSignal = request.abortController?.signal ?? new AbortController().signal;
+        const globalDeadline = startTime + DEFAULT_GLOBAL_DEADLINE_MS;
+
+        let attemptCount = 0;
+        let lastError: unknown = null;
+        let lastErrorCategory = 'unknown';
+
+        for (const candidate of candidates) {
+          const now = Date.now();
+          const remainingTime = globalDeadline - now;
+
+          if (remainingTime < MIN_ATTEMPT_BUDGET_MS) {
+            throw new GatewayError({
+              code: ErrorCode.DEADLINE_EXCEEDED,
+              message: 'Global deadline exceeded before completing request',
+              status: 504,
+            });
+          }
+
+          attemptCount++;
+          const attemptTimeout = Math.min(CONNECT_TIMEOUT_MS, remainingTime);
+          const attemptController = new AbortController();
+
+          // Link request abort and timeout
+          const timeoutId = setTimeout(() => {
+            attemptController.abort('Attempt timeout');
+          }, attemptTimeout);
+          timeoutId.unref();
+
+          const onAbort = () => {
+            attemptController.abort(requestSignal.reason);
+          };
+          requestSignal.addEventListener('abort', onAbort, { once: true });
+
+          try {
+            const result = await defaultAdapter.chat(validatedReq, candidate.preset, {
+              accountId: candidate.account.id,
+              apiKey: candidate.account.credentials,
+              baseUrl: candidate.preset.baseUrl,
+              signal: attemptController.signal,
+              attemptTimeoutMs: attemptTimeout,
+              stream: Boolean(validatedReq.stream),
+              clientRequestedUsage: Boolean(validatedReq.stream_options?.include_usage),
+              modelId: candidate.modelId,
+            });
+
+            // Non-streaming response (§6.14)
+            if (result.type === 'json') {
+              clearTimeout(timeoutId);
+              requestSignal.removeEventListener('abort', onAbort);
+
+              const servingProvider = result.servingProvider;
+              const servingModel = result.servingModel;
+
+              // Set standard gateway headers (§6.14)
+              reply.header('x-request-id', request.id);
+              reply.header('x-gateway-provider', servingProvider);
+              reply.header('x-gateway-model', servingModel);
+              reply.header('x-gateway-attempts', String(attemptCount));
+              if (ignoredFields.length > 0) {
+                reply.header('x-gateway-ignored-fields', ignoredFields.join(', '));
+              }
+
+              // Structured request log line (§6.14 Task 3.10)
+              logger.info(
+                {
+                  requestId: request.id,
+                  keyId: request.gatewayKey?.id,
+                  model: servingModel,
+                  provider: servingProvider,
+                  attempts: attemptCount,
+                  latencyMs: Date.now() - startTime,
+                  stream: false,
+                },
+                'Inference completion delivered successfully',
+              );
+
+              return await reply.status(200).send(result.data);
+            }
+
+            // Streaming response: obtain iterator and await first chunk BEFORE committing headers!
+            // If preamble overflow, unparseable SSE, or connect error occurs, iterator.next() throws,
+            // which is caught by the candidate fallback attempt loop before sending 200 to client.
+            const iterator = result.bodyStream[Symbol.asyncIterator]();
+            const firstChunk = await iterator.next();
+
+            // Stream commit point reached!
+            clearTimeout(timeoutId);
+
+            const servingProvider = result.servingProvider;
+            const servingModel = result.servingModel;
+
+            // Structured request log line (§6.14 Task 3.10)
+            logger.info(
+              {
+                requestId: request.id,
+                keyId: request.gatewayKey?.id,
+                model: servingModel,
+                provider: servingProvider,
+                attempts: attemptCount,
+                latencyMs: Date.now() - startTime,
+                stream: true,
+              },
+              'Inference completion stream committed successfully',
+            );
+
+            // Commit SSE response headers on raw Node response and Fastify reply
+            reply.raw.statusCode = 200;
+            reply.raw.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            reply.raw.setHeader('Cache-Control', 'no-cache, no-transform');
+            reply.raw.setHeader('Connection', 'keep-alive');
+            reply.raw.setHeader('X-Accel-Buffering', 'no');
+            reply.raw.setHeader('x-request-id', request.id);
+            reply.raw.setHeader('x-gateway-provider', servingProvider);
+            reply.raw.setHeader('x-gateway-model', servingModel);
+            reply.raw.setHeader('x-gateway-attempts', String(attemptCount));
+            if (ignoredFields.length > 0) {
+              reply.raw.setHeader('x-gateway-ignored-fields', ignoredFields.join(', '));
+            }
+
+            reply.header('x-request-id', request.id);
+            reply.header('x-gateway-provider', servingProvider);
+            reply.header('x-gateway-model', servingModel);
+            reply.header('x-gateway-attempts', String(attemptCount));
+            if (ignoredFields.length > 0) {
+              reply.header('x-gateway-ignored-fields', ignoredFields.join(', '));
+            }
+
+            // Abort upstream if client disconnects
+            reply.raw.on('close', () => {
+              attemptController.abort();
+            });
+
+            // Write first chunk if available
+            if (!firstChunk.done && firstChunk.value) {
+              reply.raw.write(firstChunk.value);
+            }
+
+            // Send heartbeat comment every 15s during stream gaps (§6.6)
+            const heartbeatTimer = setInterval(() => {
+              if (!reply.raw.writableEnded) {
+                reply.raw.write(': heartbeat\n\n');
+              }
+            }, 15_000);
+            heartbeatTimer.unref();
+
+            try {
+              while (!reply.raw.writableEnded) {
+                const nextItem = await iterator.next();
+                if (nextItem.done) break;
+                reply.raw.write(nextItem.value);
+              }
+            } catch (streamErr) {
+              // After commit, stream error is emitted as SSE error event followed by [DONE] (§6.6)
+              if (!reply.raw.writableEnded) {
+                reply.raw.write(
+                  `data: ${JSON.stringify({
+                    error: {
+                      message: (streamErr as Error).message || 'Upstream stream failed',
+                      type: 'upstream_error',
+                      code: ErrorCode.UPSTREAM_STREAM_ERROR,
+                    },
+                  })}\n\n`,
+                );
+                reply.raw.write('data: [DONE]\n\n');
+              }
+            } finally {
+              clearInterval(heartbeatTimer);
+              requestSignal.removeEventListener('abort', onAbort);
+              if (!reply.raw.writableEnded) {
+                reply.raw.end();
+              }
+            }
+
+            return await reply;
+          } catch (err) {
+            clearTimeout(timeoutId);
+            requestSignal.removeEventListener('abort', onAbort);
+
+            const classified = defaultAdapter.classifyError(err);
+            lastError = err;
+            lastErrorCategory = classified.category;
+
+            // Non-retryable errors (e.g. client error) fail immediately without fallback
+            if (!classified.retryable) {
+              throw new GatewayError({
+                code:
+                  classified.category === 'auth_failed'
+                    ? ErrorCode.ALL_CANDIDATES_FAILED
+                    : ErrorCode.INVALID_REQUEST,
+                message: classified.message,
+                status: classified.statusCode ?? 400,
+              });
+            }
+
+            // Log fallback attempt
+            logger.warn(
+              {
+                requestId: request.id,
+                candidate: `${candidate.provider}/${candidate.modelId}`,
+                attempt: attemptCount,
+                category: classified.category,
+                reason: classified.message,
+              },
+              'Provider candidate failed before commit, falling back to next candidate',
+            );
+          }
+        }
+
+        // All candidates failed before commit (§6.7)
+        if (lastErrorCategory === 'rate_limited') {
+          throw new GatewayError({
+            code: ErrorCode.ALL_CANDIDATES_RATE_LIMITED,
+            message: 'All eligible provider accounts are currently rate limited',
+            status: 429,
+            retryable: true,
+            retryAfter: 30,
+          });
+        }
+
+        const lastErrorMessage = lastError instanceof Error ? lastError.message : String(lastError);
+        throw new GatewayError({
+          code: ErrorCode.ALL_CANDIDATES_FAILED,
+          message: `All provider candidates failed. Last error: ${lastErrorMessage}`,
+          status: 502,
+        });
+      } finally {
+        releaseSlot();
+      }
+    },
+  );
 
   await Promise.resolve();
 }

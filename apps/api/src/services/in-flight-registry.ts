@@ -82,3 +82,5 @@ export class InFlightRegistry {
     return total;
   }
 }
+
+export const defaultInFlightRegistry = new InFlightRegistry();

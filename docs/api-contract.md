@@ -1,0 +1,172 @@
+# OpenAI-Compatible API Contract
+
+This document is the **frozen source of truth** for the gateway's OpenAI-compatible API surface (`/v1/*`), defining endpoints, field classification, validation rules, token caps, streaming commit semantics, response headers, and normalized error responses.
+
+---
+
+## 1. Supported Endpoints
+
+| Endpoint               | Method | Status                                   | Description                                     |
+| ---------------------- | ------ | ---------------------------------------- | ----------------------------------------------- |
+| `/v1/chat/completions` | `POST` | **Supported (MVP)**                      | Streaming and non-streaming chat completions    |
+| `/v1/models`           | `GET`  | **Supported (MVP)**                      | Lists available canonical model and combo names |
+| `/v1/models/{model}`   | `GET`  | **Supported (MVP)**                      | Retrieves specific canonical model details      |
+| `/v1/embeddings`       | `POST` | Unsupported (`404 unsupported_endpoint`) | Post-MVP                                        |
+| `/v1/completions`      | `POST` | Unsupported (`404 unsupported_endpoint`) | Legacy completions                              |
+| `/v1/responses`        | `POST` | Unsupported (`404 unsupported_endpoint`) | Post-MVP                                        |
+| `/v1/images/*`         | `*`    | Unsupported (`404 unsupported_endpoint`) | Post-MVP                                        |
+| `/v1/audio/*`          | `*`    | Unsupported (`404 unsupported_endpoint`) | Post-MVP                                        |
+| `/v1/files/*`          | `*`    | Unsupported (`404 unsupported_endpoint`) | Post-MVP                                        |
+| `/v1/assistants/*`     | `*`    | Unsupported (`404 unsupported_endpoint`) | Post-MVP                                        |
+| `/v1/threads/*`        | `*`    | Unsupported (`404 unsupported_endpoint`) | Post-MVP                                        |
+
+Every unsupported endpoint explicitly returns HTTP 404 with error code `unsupported_endpoint`.
+
+---
+
+## 2. Authentication
+
+Requests to `/v1/*` require an HTTP `Authorization` header containing a valid Gateway API Key:
+
+```http
+Authorization: Bearer gw_<env>_<id>_<secret>
+```
+
+- `<env>`: Must match the gateway's `APP_ENV` (`dev` or `prod`).
+- `<id>`: 16-character lowercase base32 identifier (`[a-z2-7]+`).
+- `<secret>`: 32-byte base64url high-entropy secret.
+
+**Error responses:**
+
+- Missing or malformed header: `401 invalid_api_key`
+- Key environment mismatch: `401 invalid_api_key`
+- Key secret hash mismatch: `401 invalid_api_key`
+- Key revoked (`revoked_at != null`): `401 key_revoked`
+- Key expired (`expires_at <= now`): `401 key_expired`
+
+---
+
+## 3. Field Classification (`POST /v1/chat/completions`)
+
+Every request field falls into exactly one class:
+
+1. **Forwarded**: Validated and sent to the selected provider.
+2. **Ignored and reported**: Accepted so standard clients do not break, but stripped and listed in the `x-gateway-ignored-fields` response header.
+3. **Rejected**: Rejected with `400 invalid_request` (or `unsupported_parameter` / `unsupported_capability`) naming the offending field in `param`.
+
+Nothing is dropped silently (Rule R-5).
+
+### 3.1 Field Specification Table
+
+| Field                   | Class          | Type & Constraints                                             | Notes                                                                                                                                   |
+| ----------------------- | -------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`                 | **Required**   | `string`                                                       | Resolved per §6.4 (`combo/<name>`, `<provider>/<model>`, unique bare ID)                                                                |
+| `messages`              | **Required**   | `array` (1 to 200 items)                                       | Valid roles: `system`, `developer`, `user`, `assistant`, `tool`. `developer` mapped to `system` for presets lacking `developer` support |
+| `stream`                | **Forwarded**  | `boolean` (default: `false`)                                   | Determines streaming vs non-streaming mode                                                                                              |
+| `stream_options`        | **Partial**    | `object`                                                       | Only `include_usage: boolean` is accepted; other keys in `stream_options` rejected with `400`                                           |
+| `max_tokens`            | **Forwarded**  | `integer` (1 to 16,384)                                        | Reject > 16384 (never clamped). If set alongside `max_completion_tokens` and values differ → `400`                                      |
+| `max_completion_tokens` | **Forwarded**  | `integer` (1 to 16,384)                                        | Mapped to provider's parameter name via preset                                                                                          |
+| `temperature`           | **Forwarded**  | `number` (0.0 to 2.0)                                          | Defaults apply only if omitted                                                                                                          |
+| `top_p`                 | **Forwarded**  | `number` (0.0 to 1.0)                                          | Optional nucleus sampling                                                                                                               |
+| `stop`                  | **Forwarded**  | `string` or `array` of 1 to 4 `string`s                        | Stop sequences                                                                                                                          |
+| `presence_penalty`      | **Forwarded**  | `number` (-2.0 to 2.0)                                         | Penalize new tokens based on presence                                                                                                   |
+| `frequency_penalty`     | **Forwarded**  | `number` (-2.0 to 2.0)                                         | Penalize new tokens based on frequency                                                                                                  |
+| `seed`                  | **Forwarded**  | `integer`                                                      | Deterministic sampling seed                                                                                                             |
+| `reasoning_effort`      | **Forwarded**  | `string` (`low` \| `medium` \| `high`)                         | Allowed only on presets that declare reasoning support                                                                                  |
+| `tools`                 | **Forwarded**  | `array` of function tools (max 128)                            | Requires `tools` capability on target model                                                                                             |
+| `tool_choice`           | **Forwarded**  | `string` (`none` \| `auto` \| `required`) or named tool        | Requires `tools` capability                                                                                                             |
+| `parallel_tool_calls`   | **Forwarded**  | `boolean`                                                      | Requires `tools` capability                                                                                                             |
+| `response_format`       | **Partial**    | `object` with `type: 'text' \| 'json_object' \| 'json_schema'` | `text` always allowed; JSON modes only if preset supports                                                                               |
+| `n`                     | **Restricted** | `integer` (`1` only)                                           | Omitted or `1`. Values > 1 rejected with `400 invalid_request`                                                                          |
+| `user`                  | **Ignored**    | `string`                                                       | Stripped and reported in `x-gateway-ignored-fields`                                                                                     |
+| `store`                 | **Ignored**    | `boolean`                                                      | Stripped and reported in `x-gateway-ignored-fields`                                                                                     |
+| `metadata`              | **Ignored**    | `object`                                                       | Stripped and reported in `x-gateway-ignored-fields`                                                                                     |
+| `service_tier`          | **Ignored**    | `string`                                                       | Stripped and reported in `x-gateway-ignored-fields`                                                                                     |
+| `logprobs`              | **Rejected**   | `boolean`                                                      | HTTP 400 (`param: "logprobs"`)                                                                                                          |
+| `top_logprobs`          | **Rejected**   | `integer`                                                      | HTTP 400 (`param: "top_logprobs"`)                                                                                                      |
+| `logit_bias`            | **Rejected**   | `object`                                                       | HTTP 400 (`param: "logit_bias"`)                                                                                                        |
+| `modalities`            | **Rejected**   | `array`                                                        | HTTP 400 (`param: "modalities"`)                                                                                                        |
+| `audio`                 | **Rejected**   | `object`                                                       | HTTP 400 (`param: "audio"`)                                                                                                             |
+| `prediction`            | **Rejected**   | `object`                                                       | HTTP 400 (`param: "prediction"`)                                                                                                        |
+| `web_search_options`    | **Rejected**   | `object`                                                       | HTTP 400 (`param: "web_search_options"`)                                                                                                |
+| `functions`             | **Rejected**   | `array`                                                        | HTTP 400 with message to use `tools`                                                                                                    |
+| `function_call`         | **Rejected**   | `any`                                                          | HTTP 400 with message to use `tool_choice`                                                                                              |
+| _Unknown fields_        | **Rejected**   | `any`                                                          | Rejected with `400 invalid_request` (`param` set to unknown field name)                                                                 |
+
+---
+
+## 4. Response Contract
+
+### 4.1 Non-Streaming Response
+
+Returns a standard OpenAI `chat.completion` JSON object:
+
+```json
+{
+  "id": "chatcmpl-...",
+  "object": "chat.completion",
+  "created": 1712000000,
+  "model": "openai/gpt-4o",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Hello! How can I assist you today?"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 9,
+    "total_tokens": 21
+  }
+}
+```
+
+### 4.2 Streaming Response
+
+Returns `Content-Type: text/event-stream` chunks followed by `data: [DONE]`:
+
+```text
+data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":1712000000,"model":"openai/gpt-4o","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-...","object":"chat.completion.chunk","created":1712000000,"model":"openai/gpt-4o","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}
+
+data: [DONE]
+```
+
+- **Usage in Streaming:** A final usage chunk is forwarded **only** if the client requested `stream_options: { include_usage: true }`.
+- **Stream Commit Semantics:**
+  - Headers are held until the **first meaningful event** (content, reasoning, tool-call delta, or `finish_reason`).
+  - Pre-commit buffer overflow: If 8 non-meaningful `data:` events or 16 KB of buffer accumulate without a meaningful event, the attempt fails with `upstream_malformed_stream` and falls back before commit.
+  - Failures after commit: Stream emits `data: {"error":{"message":"...","type":"upstream_error","code":"upstream_stream_error"}}` followed by `data: [DONE]`.
+
+### 4.3 Response Headers
+
+Every completion response includes:
+
+- `x-request-id`: UUID of the gateway request
+- `x-gateway-provider`: Selected provider preset ID
+- `x-gateway-model`: Canonical model name served
+- `x-gateway-attempts`: Number of provider attempts made
+- `x-gateway-ignored-fields`: Comma-separated list of ignored fields (e.g. `user, metadata`) if present in the client request
+
+---
+
+## 5. Normalized Error Shape
+
+All gateway errors follow the OpenAI error format with HTTP status code and request ID:
+
+```json
+{
+  "error": {
+    "message": "Detailed description of error",
+    "type": "invalid_request_error | authentication_error | permission_error | not_found_error | rate_limit_error | server_error",
+    "code": "stable_error_code",
+    "param": "field_name_or_null"
+  },
+  "request_id": "req_..."
+}
+```

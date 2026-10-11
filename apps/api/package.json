@@ -29,9 +29,11 @@
     "zod": "^3.24.4"
   },
   "devDependencies": {
+    "@manifold/fake-upstream": "*",
     "@types/node": "^22.14.1",
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
+    "openai": "^7.32.0",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",
     "vitest": "^3.1.3"

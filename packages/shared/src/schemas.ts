@@ -98,3 +98,95 @@ export const GatewayKeyFormatSchema = z
     /^gw_(dev|prod)_[a-z2-7]+_[A-Za-z0-9_-]+$/,
     'Gateway key must be in format: gw_<env>_<id>_<secret>',
   );
+
+// ---------------------------------------------------------------------------
+// OpenAI API Contract Constants & Field Sets (§6.14)
+// ---------------------------------------------------------------------------
+
+export const MAX_OUTPUT_TOKENS_CAP = 16384;
+export const MAX_MESSAGES_COUNT = 200;
+export const MAX_TOOLS_COUNT = 128;
+
+export const FORWARDED_FIELDS = new Set([
+  'model',
+  'messages',
+  'stream',
+  'stream_options',
+  'max_tokens',
+  'max_completion_tokens',
+  'temperature',
+  'top_p',
+  'stop',
+  'presence_penalty',
+  'frequency_penalty',
+  'seed',
+  'reasoning_effort',
+  'tools',
+  'tool_choice',
+  'parallel_tool_calls',
+  'response_format',
+  'n',
+]);
+
+export const IGNORED_AND_REPORTED_FIELDS = new Set(['user', 'store', 'metadata', 'service_tier']);
+
+export const REJECTED_FIELDS = new Set([
+  'logprobs',
+  'top_logprobs',
+  'logit_bias',
+  'modalities',
+  'audio',
+  'prediction',
+  'web_search_options',
+  'functions',
+  'function_call',
+]);
+
+// ---------------------------------------------------------------------------
+// Chat Completion Message Schema
+// ---------------------------------------------------------------------------
+
+export const ChatMessagePartSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('text'),
+    text: z.string(),
+  }),
+  z.object({
+    type: z.literal('image_url'),
+    image_url: z.object({
+      url: z.string(),
+      detail: z.enum(['auto', 'low', 'high']).optional(),
+    }),
+  }),
+]);
+
+export const ChatMessageSchema = z.object({
+  role: z.enum(['system', 'developer', 'user', 'assistant', 'tool']),
+  content: z
+    .union([z.string(), z.array(ChatMessagePartSchema)])
+    .nullable()
+    .optional(),
+  name: z.string().optional(),
+  tool_calls: z.array(z.record(z.unknown())).optional(),
+  tool_call_id: z.string().optional(),
+});
+
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+// ---------------------------------------------------------------------------
+// Chat Completion Tool Schema
+// ---------------------------------------------------------------------------
+
+export const ChatToolFunctionSchema = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  parameters: z.record(z.unknown()).optional(),
+  strict: z.boolean().optional(),
+});
+
+export const ChatToolSchema = z.object({
+  type: z.literal('function'),
+  function: ChatToolFunctionSchema,
+});
+
+export type ChatTool = z.infer<typeof ChatToolSchema>;
