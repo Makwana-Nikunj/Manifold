@@ -44,6 +44,26 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       policy,
       candidates,
     } = parseResult.data;
+
+    const validation = validateComboConfig(
+      {
+        name,
+        strategy,
+        strategyConfig,
+        budget,
+        policy,
+        candidates,
+      },
+      getSnapshotManager()?.getSnapshot(),
+    );
+    if (!validation.valid) {
+      throw new GatewayError({
+        code: ErrorCode.INVALID_COMBO,
+        message: `Combo configuration is invalid: ${validation.errors.join('; ')}`,
+        status: 400,
+      });
+    }
+
     const db = getDb();
     const id = parseResult.data.id || crypto.randomUUID();
 
@@ -110,6 +130,31 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       if (strategyConfig !== undefined) updateData.strategyConfig = strategyConfig;
       if (budget !== undefined) updateData.budget = budget;
       if (policy !== undefined) updateData.policy = policy;
+
+      const validation = validateComboConfig(
+        {
+          name: name ?? existing.name,
+          strategy: strategy ?? existing.strategy,
+          strategyConfig: strategyConfig !== undefined ? strategyConfig : existing.strategyConfig,
+          budget: budget !== undefined ? budget : existing.budget,
+          policy: policy !== undefined ? policy : existing.policy,
+          candidates: existing.candidates.map((c) => ({
+            provider: c.provider,
+            modelId: c.modelId,
+            group: c.group,
+            weight: c.weight,
+            accountAllowlist: c.accountAllowlist,
+          })),
+        },
+        getSnapshotManager()?.getSnapshot(),
+      );
+      if (!validation.valid) {
+        throw new GatewayError({
+          code: ErrorCode.INVALID_COMBO,
+          message: `Combo update invalid: ${validation.errors.join('; ')}`,
+          status: 400,
+        });
+      }
 
       const { combo } = await combosRepo.update(db, id, updateData, {
         action: 'update_combo',
@@ -188,6 +233,25 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       }
 
       const { candidates } = parseResult.data;
+
+      const validation = validateComboConfig(
+        {
+          name: existing.name,
+          strategy: existing.strategy,
+          strategyConfig: existing.strategyConfig,
+          budget: existing.budget,
+          policy: existing.policy,
+          candidates,
+        },
+        getSnapshotManager()?.getSnapshot(),
+      );
+      if (!validation.valid) {
+        throw new GatewayError({
+          code: ErrorCode.INVALID_COMBO,
+          message: `Combo candidates invalid: ${validation.errors.join('; ')}`,
+          status: 400,
+        });
+      }
 
       const { candidates: savedCandidates } = await combosRepo.setCandidates(db, id, candidates, {
         action: 'reorder_combo_candidates',

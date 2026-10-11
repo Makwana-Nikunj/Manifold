@@ -1,4 +1,9 @@
-import type { ComboCandidateInput, CreateComboInput } from '@manifold/shared';
+import {
+  MAX_COMBO_UPSTREAM_CALLS,
+  MAX_PIPELINE_STAGES,
+  MAX_STRATEGY_FAN_OUT,
+  type ComboCandidateInput,
+} from '@manifold/shared';
 import type { ConfigSnapshot } from '../snapshot/manager.js';
 
 export interface ValidationResult {
@@ -12,7 +17,16 @@ export interface ValidationResult {
  * Enforces Rule R-36 (system caps), Rule R-39 (no nesting), and strategy-specific invariants.
  */
 export function validateComboConfig(
-  input: Partial<CreateComboInput> & { candidates?: ComboCandidateInput[] },
+  input: {
+    name?: string;
+    description?: string | null;
+    enabled?: boolean;
+    strategy?: string;
+    strategyConfig?: unknown;
+    budget?: unknown;
+    policy?: unknown;
+    candidates?: Array<Partial<ComboCandidateInput> & { provider: string; modelId: string }>;
+  },
   snapshot?: ConfigSnapshot | null,
 ): ValidationResult {
   const errors: string[] = [];
@@ -143,22 +157,197 @@ export function validateComboConfig(
       if (knownContextCount === 0) {
         warnings.push("Context-optimized strategy selected, but none of the candidates have known context limits configured.");
       }
+    } else if (strategy === 'parallel_compare') {
+      const participants = candidates.filter((c) => !c.group || c.group === 'main' || c.group === 'candidates');
+      if (participants.length > MAX_STRATEGY_FAN_OUT) {
+        errors.push(
+          `Parallel compare strategy candidate count (${participants.length}) exceeds the maximum fan-out cap of ${MAX_STRATEGY_FAN_OUT}.`,
+        );
+      }
+      if (participants.length > MAX_COMBO_UPSTREAM_CALLS) {
+        errors.push(
+          `Parallel compare worst-case upstream call count (${participants.length}) exceeds system cap of ${MAX_COMBO_UPSTREAM_CALLS}.`,
+        );
+      }
+    } else if (strategy === 'synthesis') {
+      const participants = candidates.filter((c) => !c.group || c.group === 'main' || c.group === 'candidates');
+      if (participants.length > MAX_STRATEGY_FAN_OUT) {
+        errors.push(
+          `Synthesis candidate participants (${participants.length}) exceeds the maximum fan-out cap of ${MAX_STRATEGY_FAN_OUT}.`,
+        );
+      }
+      if (participants.length === 0) {
+        errors.push('Synthesis requires at least one candidate participant.');
+      }
+      const sCfg = (input.strategyConfig || {}) as {
+        min_successes?: number;
+      };
+      if (sCfg.min_successes !== undefined && sCfg.min_successes > participants.length) {
+        errors.push(
+          `Synthesis min_successes (${sCfg.min_successes}) cannot exceed candidate count (${participants.length}).`,
+        );
+      }
+      const worstCase = participants.length + 1; // Participants + synthesizer
+      if (worstCase > MAX_COMBO_UPSTREAM_CALLS) {
+        errors.push(
+          `Synthesis worst-case upstream call count (${worstCase}) exceeds system cap of ${MAX_COMBO_UPSTREAM_CALLS}.`,
+        );
+      }
+    } else if (strategy === 'pipeline') {
+      const pCfg = (input.strategyConfig || {}) as {
+        stages?: Array<{
+          id: string;
+          role: string;
+          use_group: string;
+          input: string;
+          output?: { type: string };
+          on_failure?: string;
+          on_invalid?: string;
+          allow_tools?: boolean;
+          require_distinct_provider_from?: string[];
+        }>;
+        revision?: {
+          max_revisions: number;
+          when: string;
+          target_stage: string;
+        };
+        final?: string;
+      };
+
+      const stages = pCfg.stages ?? [];
+      if (!Array.isArray(stages) || stages.length === 0) {
+        errors.push('Pipeline strategy requires at least one stage defined in strategyConfig.stages.');
+      } else {
+        if (stages.length > MAX_PIPELINE_STAGES) {
+          errors.push(
+            `Pipeline stages count (${stages.length}) exceeds the maximum system cap of ${MAX_PIPELINE_STAGES}.`,
+          );
+        }
+
+        const seenStageIds = new Set<string>();
+        for (let idx = 0; idx < stages.length; idx++) {
+          const st = stages[idx];
+          if (!st) continue;
+          if (!st.id || !st.id.trim()) {
+            errors.push(`Pipeline stage #${idx + 1}: Stage 'id' is required.`);
+          } else if (seenStageIds.has(st.id)) {
+            errors.push(`Pipeline stage '${st.id}': Duplicate stage ID found.`);
+          } else {
+            seenStageIds.add(st.id);
+          }
+
+          if (!st.use_group || !st.use_group.trim()) {
+            errors.push(`Pipeline stage '${st.id || idx + 1}': 'use_group' is required.`);
+          } else if (!availableGroups.has(st.use_group)) {
+            warnings.push(
+              `Pipeline stage '${st.id}': References group '${st.use_group}' which matches no candidates in this combo.`,
+            );
+          }
+
+          // Linear dependency and skip check
+          const stageInput = typeof st.input === 'string' ? st.input : '';
+          const depMatches = Array.from(stageInput.matchAll(/\{\{stage\.([a-zA-Z0-9_-]+)\.output\}\}/g));
+          for (const match of depMatches) {
+            const depId = match[1];
+            if (!depId) continue;
+            const depIdx = stages.findIndex((s) => s.id === depId);
+            if (depIdx === -1 || depIdx >= idx) {
+              errors.push(
+                `Pipeline stage '${st.id}' depends on output of stage '${depId}' which is not an earlier stage.`,
+              );
+            } else {
+              const depStage = stages[depIdx];
+              if (depStage?.on_failure === 'skip') {
+                errors.push(
+                  `Pipeline stage '${st.id}' depends on output of stage '${depId}', but stage '${depId}' has 'on_failure: skip' and its output may be absent.`,
+                );
+              }
+            }
+          }
+
+          // Distinct provider constraints check
+          if (st.require_distinct_provider_from) {
+            for (const depId of st.require_distinct_provider_from) {
+              const depIdx = stages.findIndex((s) => s.id === depId);
+              if (depIdx === -1 || depIdx >= idx) {
+                errors.push(
+                  `Pipeline stage '${st.id}' requires distinct provider from '${depId}' which is not an earlier stage.`,
+                );
+              } else {
+                const depStage = stages[depIdx];
+                if (!depStage) continue;
+                const currentProviders = new Set(
+                  candidates.filter((c) => (c.group ?? 'main') === st.use_group).map((c) => c.provider),
+                );
+                const depProviders = new Set(
+                  candidates.filter((c) => (c.group ?? 'main') === depStage.use_group).map((c) => c.provider),
+                );
+                if (currentProviders.size > 0 && depProviders.size > 0) {
+                  const hasDisjoint = Array.from(currentProviders).some((p) => !depProviders.has(p));
+                  if (!hasDisjoint) {
+                    errors.push(
+                      `Pipeline stage '${st.id}' requires distinct provider from '${depId}', but candidates in group '${st.use_group}' share all providers with group '${depStage.use_group}'.`,
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Bounded revision check
+        if (pCfg.revision) {
+          if (pCfg.revision.max_revisions > 1) {
+            errors.push(
+              `Pipeline revision max_revisions (${pCfg.revision.max_revisions}) exceeds system cap of 1.`,
+            );
+          }
+          if (pCfg.revision.target_stage && !seenStageIds.has(pCfg.revision.target_stage)) {
+            errors.push(
+              `Pipeline revision target_stage '${pCfg.revision.target_stage}' does not exist in stages.`,
+            );
+          }
+        }
+
+        // Worst-case call calculation
+        let worstCaseCalls = stages.length;
+        for (const st of stages) {
+          if (st.output?.type === 'json' && st.on_invalid === 'retry_once') {
+            worstCaseCalls += 1;
+          }
+        }
+        if (pCfg.revision && pCfg.revision.max_revisions > 0 && pCfg.revision.target_stage) {
+          const targetStage = pCfg.revision.target_stage;
+          const targetIdx = stages.findIndex((s) => s.id === targetStage);
+          if (targetIdx !== -1) {
+            worstCaseCalls += stages.length - targetIdx;
+          }
+        }
+        if (worstCaseCalls > MAX_COMBO_UPSTREAM_CALLS) {
+          errors.push(
+            `Pipeline worst-case upstream call count (${worstCaseCalls}) exceeds system cap of ${MAX_COMBO_UPSTREAM_CALLS}.`,
+          );
+        }
+      }
     }
   }
 
   // 4. Policy limits validation
   if (input.policy) {
-    if (input.policy.maxAttempts > 10) {
-      errors.push(`Policy maxAttempts (${input.policy.maxAttempts}) exceeds system cap of 10.`);
+    const policy = input.policy as Record<string, unknown>;
+    const maxAttempts = typeof policy['maxAttempts'] === 'number' ? policy['maxAttempts'] : undefined;
+    if (maxAttempts !== undefined && maxAttempts > 10) {
+      errors.push(`Policy maxAttempts (${maxAttempts}) exceeds system cap of 10.`);
     }
-    if (input.policy.deadlineMs > 300_000) {
-      errors.push(`Policy deadlineMs (${input.policy.deadlineMs}) exceeds system cap of 300,000ms.`);
+    const deadlineMs = typeof policy['deadlineMs'] === 'number' ? policy['deadlineMs'] : undefined;
+    if (deadlineMs !== undefined && deadlineMs > 300_000) {
+      errors.push(`Policy deadlineMs (${deadlineMs}) exceeds system cap of 300,000ms.`);
     }
   }
 
   // 5. Budget validation (§6.5, Task 11.4)
   if (input.budget) {
-    const budget = input.budget;
+    const budget = input.budget as Record<string, unknown>;
     const windowSec = typeof budget['window_seconds'] === 'number' ? budget['window_seconds'] : 3600;
     if (windowSec < 60 || windowSec > 2_592_000) {
       errors.push('Budget window_seconds must be between 60 and 2,592,000 (30 days).');

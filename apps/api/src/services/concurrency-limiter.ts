@@ -44,6 +44,32 @@ export class ConcurrencyLimiter {
     };
   }
 
+  /**
+   * All-or-nothing slot acquisition for parallel fan-outs (§6.4, Task 12.1).
+   * Prevents deadlock under contention.
+   */
+  public acquireGroup(count: number): () => void {
+    const needed = Math.max(1, count);
+    if (this.activeSlots + needed > this.maxSlots) {
+      throw new GatewayError({
+        code: ErrorCode.OVERLOADED,
+        message: `Gateway upstream capacity exceeded (${needed} slots requested). Please retry shortly.`,
+        status: 429,
+        retryable: true,
+        retryAfter: 1,
+      });
+    }
+
+    this.activeSlots += needed;
+    let released = false;
+
+    return () => {
+      if (released) return;
+      released = true;
+      this.activeSlots = Math.max(0, this.activeSlots - needed);
+    };
+  }
+
   public getActiveSlots(): number {
     return this.activeSlots;
   }

@@ -19,6 +19,7 @@ import {
   resolveModelRoute,
 } from '../../services/router.js';
 import { defaultUsageBuffer } from '../../services/usage-buffer.js';
+import { defaultOrchestratorRegistry, isOrchestratorStrategy } from '../../services/orchestrator/registry.js';
 import { getSnapshotManager } from '../../snapshot/index.js';
 import { validateChatCompletionRequest } from './validation.js';
 
@@ -192,6 +193,13 @@ export async function v1Routes(fastify: FastifyInstance) {
     { preHandler: authenticateGatewayKey },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const releaseSlot = defaultConcurrencyLimiter.acquire();
+      let slotReleased = false;
+      const releaseSlotWrapper = () => {
+        if (!slotReleased) {
+          slotReleased = true;
+          releaseSlot();
+        }
+      };
       const startTime = Date.now();
 
       try {
@@ -230,6 +238,271 @@ export async function v1Routes(fastify: FastifyInstance) {
         const candidates = routePlan.candidates;
         const globalDeadline = startTime + routePlan.policy.deadlineMs;
         const ttftTimeout = routePlan.policy.ttftTimeoutMs;
+
+        // Orchestrator & multi-result combo routing (§6.2, §6.7, Task 12.6)
+        if (routePlan.type === 'combo') {
+          const comboName = routePlan.canonicalName.replace(/^combo\//, '');
+          if (routePlan.strategy === 'parallel_compare') {
+            throw new GatewayError({
+              code: ErrorCode.COMBO_REQUIRES_RUN_ENDPOINT,
+              message: `Virtual model '${validatedReq.model}' uses multi-result strategy 'parallel_compare' which cannot be served via /v1/chat/completions. Use POST /gateway/v1/combos/${comboName}/run instead.`,
+              status: 400,
+            });
+          }
+
+          if (routePlan.strategy && isOrchestratorStrategy(routePlan.strategy)) {
+            const strategyName = routePlan.strategy;
+            const orchestrator = defaultOrchestratorRegistry.get(strategyName);
+            if (orchestrator) {
+              const comboRecord = snapshot.combos.get(comboName);
+              const comboBudget = (comboRecord?.budget ?? null) as ComboBudgetConfig | null;
+
+              // Check tools for synthesis
+              if (strategyName === 'synthesis' && validatedReq.tools && validatedReq.tools.length > 0) {
+                throw new GatewayError({
+                  code: ErrorCode.TOOLS_NOT_SUPPORTED_BY_STRATEGY,
+                  message: "Tool calling ('tools') is not supported by the synthesis strategy.",
+                  status: 400,
+                });
+              }
+
+              // Planned upstream units (worst-case calls)
+              const plannedUnits = Math.min(candidates.length + 1, 8);
+              if (request.gatewayKey) {
+                const rateCheck = defaultKeyRateLimiter.consume(request.gatewayKey.id, plannedUnits, startTime);
+                if (!rateCheck.allowed) {
+                  reply.header('Retry-After', rateCheck.resetInSeconds);
+                  throw new GatewayError({
+                    code: ErrorCode.RATE_LIMITED,
+                    message: `API key rate limit exceeded. Planned ${plannedUnits} upstream units; remaining: ${rateCheck.remaining}.`,
+                    status: 429,
+                    retryable: true,
+                    retryAfter: rateCheck.resetInSeconds,
+                  });
+                }
+              }
+
+              // Budget reservation
+              let activeReservationId: string | null = null;
+              if (comboRecord && comboBudget) {
+                const estTokens = estimateInputTokens(validatedReq);
+                const reservationsToReserve = candidates.map((cand) => {
+                  const mRecord = snapshot.models.get(`${cand.provider}/${cand.modelId}`);
+                  const estResult = calculatePreFlightEstimate(mRecord, estTokens, validatedReq.max_tokens);
+                  return {
+                    estimatedCost: estResult.amount,
+                    estimatedTokens: estTokens + (validatedReq.max_tokens ?? 4096),
+                    candidateKey: `${cand.provider}/${cand.modelId}`,
+                  };
+                });
+                const reservationRes = defaultBudgetLedger.reserve(
+                  comboRecord.id,
+                  comboBudget,
+                  reservationsToReserve.length > 0
+                    ? reservationsToReserve
+                    : [{ estimatedCost: null, estimatedTokens: estTokens + (validatedReq.max_tokens ?? 4096) }],
+                  startTime,
+                );
+                if (!reservationRes.ok) {
+                  if (reservationRes.retryAfter) {
+                    reply.header('Retry-After', reservationRes.retryAfter);
+                  }
+                  throw new GatewayError({
+                    code: reservationRes.code,
+                    message: reservationRes.message,
+                    status: reservationRes.status,
+                    retryAfter: reservationRes.retryAfter,
+                  });
+                }
+                activeReservationId = reservationRes.reservations[0]?.id ?? null;
+              }
+
+              // Release initial slot before running orchestrator
+              releaseSlotWrapper();
+              const rootAbortController = request.abortController ?? new AbortController();
+
+              let orchResult;
+              try {
+                orchResult = await orchestrator.run({
+                  comboId: comboRecord?.id ?? comboName,
+                  comboName,
+                  strategy: strategyName,
+                  strategyConfig: comboRecord?.strategyConfig,
+                  request: validatedReq,
+                  snapshot,
+                  health: defaultHealthState,
+                  globalDeadline,
+                  requestSignal: rootAbortController.signal,
+                  now: startTime,
+                  rootAbortController,
+                  keyId: request.gatewayKey?.id,
+                  stream: validatedReq.stream ?? false,
+                });
+              } catch (err) {
+                if (activeReservationId) {
+                  defaultBudgetLedger.release(activeReservationId);
+                }
+                throw err;
+              }
+
+              // Reconcile budget
+              if (activeReservationId) {
+                const actualCostSum = orchResult.steps.reduce(
+                  (acc, s) => (s.costAmount != null ? acc + s.costAmount : acc),
+                  0,
+                );
+                const actualTokensSum = orchResult.steps.reduce(
+                  (acc, s) => acc + (s.tokensIn ?? 0) + (s.tokensOut ?? 0),
+                  0,
+                );
+                defaultBudgetLedger.commit(activeReservationId, {
+                  actualCost: actualCostSum > 0 ? actualCostSum : null,
+                  actualTokens: actualTokensSum > 0 ? actualTokensSum : null,
+                });
+              }
+
+              // Record usage
+              const eventId = crypto.randomUUID();
+              defaultUsageBuffer.push(
+                {
+                  id: eventId,
+                  ts: new Date(),
+                  requestId: request.id,
+                  keyId: request.gatewayKey?.id ?? null,
+                  requested: routePlan.canonicalName,
+                  selectedProvider: orchResult.servingProvider,
+                  selectedModel: orchResult.servingModel,
+                  accountId: null,
+                  status: orchResult.status === 'failed' ? 502 : 200,
+                  errorCategory: orchResult.status === 'failed' ? 'all_candidates_failed' : null,
+                  latencyMs: orchResult.totalLatencyMs,
+                  ttftMs: null,
+                  tokensIn: orchResult.steps.reduce((acc, s) => acc + (s.tokensIn ?? 0), 0),
+                  tokensOut: orchResult.steps.reduce((acc, s) => acc + (s.tokensOut ?? 0), 0),
+                  attempts: orchResult.steps.map((s) => ({
+                    provider: s.provider,
+                    model: s.modelId,
+                    accountId: s.accountId,
+                    status: s.status,
+                    latencyMs: s.latencyMs,
+                    error: s.error,
+                  })),
+                  fallbackCount: 0,
+                  comboId: comboRecord?.id ?? null,
+                  strategy: routePlan.strategy,
+                  upstreamCalls: orchResult.steps.length,
+                  costAmount: orchResult.steps.reduce(
+                    (acc, s) => (s.costAmount != null ? acc + s.costAmount : acc),
+                    0,
+                  ),
+                  costCurrency: 'USD',
+                  costBasis: orchResult.steps.every((s) => s.costBasis === 'actual') ? 'actual' : 'estimate',
+                  costCharge: null,
+                },
+                orchResult.steps.map((s) => ({
+                  id: crypto.randomUUID(),
+                  eventId,
+                  stepIndex: s.stepIndex,
+                  role: s.role,
+                  provider: s.provider,
+                  modelId: s.modelId,
+                  accountId: s.accountId,
+                  status: s.status,
+                  errorCategory: s.error ? 'upstream_error' : null,
+                  latencyMs: s.latencyMs,
+                  ttftMs: s.ttftMs ?? null,
+                  tokensIn: s.tokensIn ?? null,
+                  tokensOut: s.tokensOut ?? null,
+                  costAmount: s.costAmount,
+                  costBasis: s.costBasis,
+                })),
+              );
+
+              // Streaming response from orchestrator (§6.7)
+              if (orchResult.streamOutcome) {
+                const streamOutcome = orchResult.streamOutcome;
+                reply.raw.statusCode = 200;
+                reply.raw.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                reply.raw.setHeader('Cache-Control', 'no-cache, no-transform');
+                reply.raw.setHeader('Connection', 'keep-alive');
+                reply.raw.setHeader('X-Accel-Buffering', 'no');
+                reply.raw.setHeader('x-request-id', request.id);
+                reply.raw.setHeader('x-gateway-provider', orchResult.servingProvider);
+                reply.raw.setHeader('x-gateway-model', orchResult.servingModel);
+                reply.raw.setHeader('x-gateway-attempts', String(orchResult.steps.length));
+                reply.raw.setHeader('x-gateway-combo', routePlan.canonicalName);
+                reply.raw.setHeader('x-gateway-steps', String(orchResult.steps.length));
+                if (orchResult.status === 'partial_failure') {
+                  reply.raw.setHeader('x-gateway-degraded', 'synthesis_failed');
+                }
+
+                reply.header('x-request-id', request.id);
+                reply.header('x-gateway-provider', orchResult.servingProvider);
+                reply.header('x-gateway-model', orchResult.servingModel);
+                reply.header('x-gateway-attempts', String(orchResult.steps.length));
+                reply.header('x-gateway-combo', routePlan.canonicalName);
+                reply.header('x-gateway-steps', String(orchResult.steps.length));
+
+                reply.raw.on('close', () => {
+                  streamOutcome.attemptController.abort();
+                });
+
+                if (!streamOutcome.firstChunk.done && streamOutcome.firstChunk.value) {
+                  reply.raw.write(streamOutcome.firstChunk.value);
+                }
+
+                const heartbeatTimer = setInterval(() => {
+                  if (!reply.raw.writableEnded) {
+                    reply.raw.write(': heartbeat\n\n');
+                  }
+                }, 15_000);
+                heartbeatTimer.unref();
+
+                try {
+                  while (!reply.raw.writableEnded) {
+                    const nextItem = await streamOutcome.iterator.next();
+                    if (nextItem.done) break;
+                    reply.raw.write(nextItem.value);
+                  }
+                } catch (streamErr) {
+                  if (!reply.raw.writableEnded) {
+                    reply.raw.write(
+                      `data: ${JSON.stringify({
+                        error: {
+                          message: (streamErr as Error).message || 'Upstream stream failed',
+                          type: 'upstream_error',
+                          code: ErrorCode.UPSTREAM_STREAM_ERROR,
+                        },
+                      })}\n\n`,
+                    );
+                    reply.raw.write('data: [DONE]\n\n');
+                  }
+                } finally {
+                  clearInterval(heartbeatTimer);
+                  streamOutcome.cleanup();
+                  if (!reply.raw.writableEnded) {
+                    reply.raw.end();
+                  }
+                }
+
+                return await reply;
+              }
+
+              // Non-streaming response
+              reply.header('x-request-id', request.id);
+              reply.header('x-gateway-provider', orchResult.servingProvider);
+              reply.header('x-gateway-model', orchResult.servingModel);
+              reply.header('x-gateway-attempts', String(orchResult.steps.length));
+              reply.header('x-gateway-combo', routePlan.canonicalName);
+              reply.header('x-gateway-steps', String(orchResult.steps.length));
+              if (orchResult.status === 'partial_failure') {
+                reply.header('x-gateway-degraded', 'synthesis_failed');
+              }
+
+              return await reply.status(200).send(orchResult.finalData);
+            }
+          }
+        }
 
         // Rate-limit units check per key (§6.5, Task 11.5)
         if (request.gatewayKey) {
@@ -673,7 +946,7 @@ export async function v1Routes(fastify: FastifyInstance) {
           status: 502,
         });
       } finally {
-        releaseSlot();
+        releaseSlotWrapper();
       }
     },
   );

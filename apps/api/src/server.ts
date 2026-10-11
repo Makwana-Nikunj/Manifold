@@ -20,6 +20,7 @@ import { requestIdPlugin, errorHandlerPlugin } from './middleware/index.js';
 import { healthRoutes } from './routes/health/index.js';
 import { v1Routes } from './routes/v1/index.js';
 import { adminRoutes } from './routes/admin/index.js';
+import { gatewayComboRoutes } from './routes/gateway/combos.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -94,6 +95,7 @@ export async function buildServer() {
   await server.register(healthRoutes);
   await server.register(v1Routes);
   await server.register(adminRoutes);
+  await server.register(gatewayComboRoutes);
 
   // --- Static file serving (React build) ---
   // Serve the built React app from apps/web/dist if it exists
