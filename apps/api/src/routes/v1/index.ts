@@ -4,7 +4,7 @@ import type { KeyScope } from '@manifold/shared';
 import { ErrorCode } from '@manifold/shared';
 import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
-import { healthTracker, logger } from '../../observability/index.js';
+import { logger } from '../../observability/index.js';
 import { OpenAICompatAdapter } from '../../providers/openai-compat-adapter.js';
 import { defaultConcurrencyLimiter } from '../../services/concurrency-limiter.js';
 import {
@@ -47,7 +47,8 @@ export async function v1Routes(fastify: FastifyInstance) {
     );
     if (isUnsupported) return;
 
-    if (!healthTracker.isReady()) {
+    const snapshot = getSnapshotManager()?.getSnapshot();
+    if (!snapshot) {
       throw new GatewayError({
         code: ErrorCode.CONFIG_UNAVAILABLE,
         message: 'Gateway configuration is not yet available. Please retry shortly.',

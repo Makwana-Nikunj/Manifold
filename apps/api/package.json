@@ -12,7 +12,9 @@
     "migrate": "tsx src/db/migrate.ts",
     "db:generate": "drizzle-kit generate --config=drizzle.config.ts",
     "bootstrap": "tsx src/scripts/bootstrap.ts",
-    "seed:dev": "tsx src/scripts/seed-dev.ts"
+    "seed:dev": "tsx src/scripts/seed-dev.ts",
+    "reencrypt": "tsx src/scripts/reencrypt.ts",
+    "smoke": "tsx src/scripts/smoke.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

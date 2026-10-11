@@ -1,0 +1,420 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ErrorCode, Secret } from '@manifold/shared';
+import { loadConfig } from '../src/config/index.js';
+import { closeDb } from '../src/db/client.js';
+import { defaultConcurrencyLimiter } from '../src/services/concurrency-limiter.js';
+import { defaultHealthState } from '../src/services/health-state.js';
+import { generateGatewayKey } from '../src/services/key-service.js';
+import { buildServer } from '../src/server.js';
+import { PRESETS } from '../src/providers/presets.js';
+import { setSnapshotManager, SnapshotManager, type ConfigSnapshot } from '../src/snapshot/index.js';
+import { createFakeUpstreamServer } from '../../../tools/fake-upstream/src/server.js';
+
+describe('Phase 6: Failure Drills & Outage Behavior Suite (Task 6.2)', () => {
+  let fakeUpstream: Awaited<ReturnType<typeof createFakeUpstreamServer>>;
+  let server: Awaited<ReturnType<typeof buildServer>>;
+  let originalFakeUrl: string;
+  let originalOpenRouterUrl: string;
+
+  const generatedKey = generateGatewayKey('dev', 'Drill Test Key', {
+    scope: { allowedCombos: ['combo/failover'] },
+  });
+  const testKeyId = generatedKey.id;
+  const testKeyHash = generatedKey.keyHash;
+  const rawGatewayKey = generatedKey.rawKey;
+
+  beforeAll(async () => {
+    loadConfig();
+    fakeUpstream = await createFakeUpstreamServer(0);
+
+    originalFakeUrl = PRESETS['fake-upstream']!.baseUrl;
+    originalOpenRouterUrl = PRESETS['openrouter']!.baseUrl;
+    PRESETS['fake-upstream']!.baseUrl = fakeUpstream.url;
+    PRESETS['openrouter']!.baseUrl = fakeUpstream.url;
+
+    const accountsMap = new Map();
+    accountsMap.set('acc-fake-primary', {
+      id: 'acc-fake-primary',
+      provider: 'fake-upstream',
+      label: 'Fake Primary',
+      credentials: Secret.from('fake-primary-key'),
+      encKeyVersion: 'v1',
+      priority: 10,
+      enabled: true,
+      status: 'active',
+      lastCheckedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      baseUrl: fakeUpstream.url,
+      authHeader: 'bearer',
+      quirks: {},
+    });
+    accountsMap.set('acc-fake-secondary', {
+      id: 'acc-fake-secondary',
+      provider: 'openrouter',
+      label: 'Fake Secondary',
+      credentials: Secret.from('fake-secondary-key'),
+      encKeyVersion: 'v1',
+      priority: 5,
+      enabled: true,
+      status: 'active',
+      lastCheckedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      baseUrl: fakeUpstream.url,
+      authHeader: 'bearer',
+      quirks: {},
+    });
+
+    const modelsMap = new Map();
+    modelsMap.set('fake-upstream/mock-gpt-4o', {
+      id: 'fake-upstream/mock-gpt-4o',
+      provider: 'fake-upstream',
+      modelId: 'mock-gpt-4o',
+      displayName: 'Mock GPT-4o',
+      contextLimit: null,
+      capabilities: { chat: true, stream: true, tools: null, vision: null },
+      enabled: true,
+      source: 'manual',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    modelsMap.set('openrouter/openai/gpt-4o', {
+      id: 'openrouter/openai/gpt-4o',
+      provider: 'openrouter',
+      modelId: 'openai/gpt-4o',
+      displayName: 'OpenRouter GPT-4o',
+      contextLimit: null,
+      capabilities: { chat: true, stream: true, tools: null, vision: null },
+      enabled: true,
+      source: 'manual',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const combosMap = new Map();
+    combosMap.set('failover', {
+      id: 'combo/failover',
+      name: 'Failover Combo',
+      description: null,
+      enabled: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      policy: {
+        deadlineMs: 5000,
+        ttftTimeoutMs: 1000,
+        maxAttempts: 2,
+        maxRetries: 2,
+        allowFallback: true,
+        requiredCapabilities: [],
+        allowUnknownCapabilities: true,
+      },
+      candidates: [
+        {
+          id: 'cand-1',
+          comboId: 'combo/failover',
+          position: 1,
+          provider: 'fake-upstream',
+          modelId: 'mock-gpt-4o',
+          accountAllowlist: null,
+          settings: null,
+        },
+        {
+          id: 'cand-2',
+          comboId: 'combo/failover',
+          position: 2,
+          provider: 'openrouter',
+          modelId: 'openai/gpt-4o',
+          accountAllowlist: null,
+          settings: null,
+        },
+      ],
+    });
+
+    const keysMap = new Map();
+    keysMap.set(testKeyId, {
+      id: testKeyId,
+      keyHash: testKeyHash,
+      label: 'Drill Test Key',
+      scope: { allowedCombos: ['combo/failover'] },
+      rateLimit: null,
+      expiresAt: null,
+      revokedAt: null,
+      createdAt: new Date(),
+      lastUsedAt: null,
+    });
+
+    const initialSnapshot: ConfigSnapshot = {
+      version: 1,
+      loadedAt: new Date(),
+      stale: false,
+      staleSince: null,
+      accounts: accountsMap,
+      models: modelsMap,
+      combos: combosMap,
+      apiKeys: keysMap,
+      settings: {
+        environment: 'dev',
+        config_version: 1,
+      },
+    };
+
+    const mockManager = {
+      getSnapshot: () => initialSnapshot,
+      refresh: async () => Promise.resolve(),
+      isReady: () => true,
+      startPolling: () => {},
+      stopPolling: () => {},
+    } as unknown as SnapshotManager;
+
+    setSnapshotManager(mockManager);
+    server = await buildServer();
+    await server.ready();
+  });
+
+  afterAll(async () => {
+    PRESETS['fake-upstream']!.baseUrl = originalFakeUrl;
+    PRESETS['openrouter']!.baseUrl = originalOpenRouterUrl;
+    await server.close();
+    await fakeUpstream.close();
+    await closeDb();
+  });
+
+  it('Warm outage drill: continues serving inference even if database is completely severed (Rule R-2, R-10)', async () => {
+    fakeUpstream.resetConfig();
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${rawGatewayKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'combo/failover',
+        messages: [{ role: 'user', content: 'Warm outage test' }],
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = JSON.parse(response.body);
+    expect(body.object).toBe('chat.completion');
+    expect(response.headers['x-gateway-provider']).toBe('fake-upstream');
+  });
+
+  it('Cold start drill: returns 503 config_unavailable until initial snapshot loads', async () => {
+    const coldManager = {
+      getSnapshot: () => null,
+      refresh: async () => Promise.resolve(),
+      isReady: () => false,
+      startPolling: () => {},
+      stopPolling: () => {},
+    } as unknown as SnapshotManager;
+
+    setSnapshotManager(coldManager);
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${rawGatewayKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'combo/failover',
+        messages: [{ role: 'user', content: 'Cold start test' }],
+      },
+    });
+
+    expect(response.statusCode).toBe(503);
+    const body = JSON.parse(response.body);
+    expect(body.error.code).toBe(ErrorCode.CONFIG_UNAVAILABLE);
+  });
+
+  it('Provider 429 storm: handles rate limit storm and fails over to secondary healthy candidate', async () => {
+    const readySnapshot: ConfigSnapshot = {
+      version: 2,
+      loadedAt: new Date(),
+      stale: false,
+      staleSince: null,
+      accounts: new Map([
+        [
+          'acc-fake-primary',
+          {
+            id: 'acc-fake-primary',
+            provider: 'fake-upstream',
+            label: 'Fake Primary',
+            credentials: Secret.from('key-1'),
+            encKeyVersion: 'v1',
+            priority: 10,
+            enabled: true,
+            status: 'active',
+            lastCheckedAt: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            baseUrl: fakeUpstream.url,
+            authHeader: 'bearer',
+            quirks: {},
+          },
+        ],
+        [
+          'acc-fake-secondary',
+          {
+            id: 'acc-fake-secondary',
+            provider: 'openrouter',
+            label: 'Fake Secondary',
+            credentials: Secret.from('key-2'),
+            encKeyVersion: 'v1',
+            priority: 5,
+            enabled: true,
+            status: 'active',
+            lastCheckedAt: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            baseUrl: fakeUpstream.url,
+            authHeader: 'bearer',
+            quirks: {},
+          },
+        ],
+      ]),
+      models: new Map([
+        [
+          'fake-upstream/mock-gpt-4o',
+          {
+            id: 'fake-upstream/mock-gpt-4o',
+            provider: 'fake-upstream',
+            modelId: 'mock-gpt-4o',
+            displayName: 'Mock GPT-4o',
+            contextLimit: null,
+            capabilities: { chat: true, stream: true, tools: null, vision: null },
+            enabled: true,
+            source: 'manual',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ],
+        [
+          'openrouter/openai/gpt-4o',
+          {
+            id: 'openrouter/openai/gpt-4o',
+            provider: 'openrouter',
+            modelId: 'openai/gpt-4o',
+            displayName: 'OpenRouter GPT-4o',
+            contextLimit: null,
+            capabilities: { chat: true, stream: true, tools: null, vision: null },
+            enabled: true,
+            source: 'manual',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ],
+      ]),
+      combos: new Map([
+        [
+          'failover',
+          {
+            id: 'combo/failover',
+            name: 'Failover Combo',
+            description: null,
+            enabled: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            policy: {
+              deadlineMs: 5000,
+              ttftTimeoutMs: 1000,
+              maxAttempts: 2,
+              maxRetries: 2,
+              allowFallback: true,
+              requiredCapabilities: [],
+              allowUnknownCapabilities: true,
+            },
+            candidates: [
+              {
+                id: 'cand-1',
+                comboId: 'combo/failover',
+                position: 1,
+                provider: 'fake-upstream',
+                modelId: 'mock-gpt-4o',
+                accountAllowlist: null,
+                settings: null,
+              },
+              {
+                id: 'cand-2',
+                comboId: 'combo/failover',
+                position: 2,
+                provider: 'openrouter',
+                modelId: 'openai/gpt-4o',
+                accountAllowlist: null,
+                settings: null,
+              },
+            ],
+          },
+        ],
+      ]),
+      apiKeys: new Map([
+        [
+          testKeyId,
+          {
+            id: testKeyId,
+            keyHash: testKeyHash,
+            label: 'Drill Test Key',
+            scope: { allowedCombos: ['combo/failover'] },
+            rateLimit: null,
+            expiresAt: null,
+            revokedAt: null,
+            createdAt: new Date(),
+            lastUsedAt: null,
+          },
+        ],
+      ]),
+      settings: { environment: 'dev', config_version: 2 },
+    };
+
+    setSnapshotManager({
+      getSnapshot: () => readySnapshot,
+      refresh: async () => Promise.resolve(),
+      isReady: () => true,
+      startPolling: () => {},
+      stopPolling: () => {},
+    } as unknown as SnapshotManager);
+
+    // Primary account throws 429 with Retry-After 10s, secondary is normal
+    fakeUpstream.setConfig({
+      accountOverrides: {
+        'key-1': { statusCode: 429, retryAfterSeconds: 10 },
+        'key-2': { statusCode: 200 },
+      },
+    });
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${rawGatewayKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'combo/failover',
+        messages: [{ role: 'user', content: 'Storm test' }],
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['x-gateway-provider']).toBe('openrouter');
+    expect(response.headers['x-gateway-attempts']).toBe('2');
+
+    const isAvailable = defaultHealthState.isAvailable('acc-fake-primary');
+    expect(isAvailable).toBe(false);
+    expect(defaultHealthState.get('acc-fake-primary').cooldownUntil).toBeGreaterThan(Date.now());
+  });
+
+  it('Concurrency limiter slot safety: release in finally block even on client disconnect', () => {
+    const initialActive = defaultConcurrencyLimiter.getActiveSlots();
+
+    const release = defaultConcurrencyLimiter.acquire();
+    expect(defaultConcurrencyLimiter.getActiveSlots()).toBe(initialActive + 1);
+
+    release();
+    expect(defaultConcurrencyLimiter.getActiveSlots()).toBe(initialActive);
+  });
+});

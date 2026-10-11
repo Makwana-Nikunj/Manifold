@@ -1,0 +1,13 @@
+{
+  "name": "@manifold/bench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "bench": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "undici": "^7.8.0"
+  }
+}
