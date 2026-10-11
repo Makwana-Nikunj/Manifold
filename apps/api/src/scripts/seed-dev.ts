@@ -37,7 +37,7 @@ async function seedDev() {
       keyring,
     );
 
-    await accountsRepo.create(
+    await accountsRepo.upsert(
       db,
       {
         id: 'acc_dev_openai',
@@ -64,7 +64,7 @@ async function seedDev() {
       keyring,
     );
 
-    await accountsRepo.create(
+    await accountsRepo.upsert(
       db,
       {
         id: 'acc_dev_anthropic',

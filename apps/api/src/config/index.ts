@@ -22,8 +22,10 @@ function tryLoadLocalEnv(): void {
 
   const candidates = [
     resolve(process.cwd(), '.env.development'),
+    resolve(process.cwd(), '../.env.development'),
     resolve(process.cwd(), '../../.env.development'),
     resolve(process.cwd(), '.env'),
+    resolve(process.cwd(), '../.env'),
     resolve(process.cwd(), '../../.env'),
   ];
 

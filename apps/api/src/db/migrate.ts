@@ -4,6 +4,8 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 
+import { loadConfig } from '../config/index.js';
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
@@ -13,7 +15,16 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  * and run as a separate explicit step before application startup.
  */
 export async function runMigrations(connectionString?: string): Promise<void> {
-  const url = connectionString ?? process.env['DATABASE_URL_DIRECT'] ?? process.env['DATABASE_URL'];
+  let url = connectionString ?? process.env['DATABASE_URL_DIRECT'] ?? process.env['DATABASE_URL'];
+
+  if (!url) {
+    try {
+      const config = loadConfig();
+      url = config.DATABASE_URL_DIRECT ?? config.DATABASE_URL;
+    } catch {
+      // Ignore if loadConfig fails to throw below
+    }
+  }
 
   if (!url) {
     throw new Error(

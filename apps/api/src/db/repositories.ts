@@ -161,6 +161,36 @@ export const accountsRepo = {
     return { account: result, newVersion };
   },
 
+  async upsert(
+    db: GatewayDb,
+    account: NewProviderAccount,
+    audit: ConfigAuditAction,
+  ): Promise<{ account: ProviderAccount; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const rows = await tx
+        .insert(providerAccounts)
+        .values(account)
+        .onConflictDoUpdate({
+          target: providerAccounts.id,
+          set: {
+            provider: account.provider,
+            label: account.label,
+            credentialsEnc: account.credentialsEnc,
+            encKeyVersion: account.encKeyVersion,
+            priority: account.priority,
+            enabled: account.enabled,
+            status: account.status,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+      const row = rows[0];
+      if (!row) throw new Error('Failed to upsert account');
+      return row;
+    });
+    return { account: result, newVersion };
+  },
+
   async update(
     db: GatewayDb,
     id: string,
