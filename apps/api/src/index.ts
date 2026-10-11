@@ -19,6 +19,8 @@ import { buildServer } from './server.js';
 import { verifyEnvironment } from './services/environment-guard.js';
 import { defaultUsageBuffer } from './services/usage-buffer.js';
 import { defaultUsageRetentionJob } from './services/usage-retention.js';
+import { defaultBudgetLedger } from './services/budget-ledger.js';
+import { hydrateBudgetLedger } from './services/budget-hydration.js';
 import { setSnapshotManager, SnapshotManager } from './snapshot/index.js';
 
 async function main() {
@@ -68,6 +70,7 @@ async function main() {
         healthTracker.markSnapshotLoaded();
         healthTracker.markDbSuccess();
         snapshotManager.startPeriodicRefresh();
+        void hydrateBudgetLedger(db, defaultBudgetLedger);
         logger.info(
           { version: snapshotManager.getSnapshot()?.version },
           'Configuration snapshot loaded successfully',

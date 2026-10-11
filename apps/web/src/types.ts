@@ -148,6 +148,31 @@ export interface UsageEvent {
   tokensOut: number | null;
   attempts: UsageAttempt[];
   fallbackCount: number;
+  comboId?: string | null;
+  strategy?: string | null;
+  upstreamCalls?: number;
+  costAmount?: number | null;
+  costCurrency?: string | null;
+  costBasis?: 'actual' | 'estimate' | 'unknown' | null;
+}
+
+export interface UsageStep {
+  id: string;
+  eventId: string;
+  stepIndex: number;
+  role: string;
+  provider: string;
+  modelId: string;
+  accountId: string | null;
+  status: number;
+  errorCategory: string | null;
+  latencyMs: number;
+  ttftMs: number | null;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  costAmount: number | null;
+  costBasis: string | null;
+  createdAt: string;
 }
 
 export interface UsageSummary {
@@ -160,6 +185,9 @@ export interface UsageSummary {
   p50LatencyMs: number;
   p90LatencyMs: number;
   p95LatencyMs: number;
+  totalCost: number;
+  costCurrency: string;
+  unknownCostCalls: number;
 }
 
 export interface SystemSettings {

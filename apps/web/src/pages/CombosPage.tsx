@@ -47,6 +47,12 @@ export function CombosPage() {
   });
   const [candidateWeight, setCandidateWeight] = useState<number>(1);
   const [candidateGroup, setCandidateGroup] = useState<string>('main');
+  const [maxCostPerRequest, setMaxCostPerRequest] = useState<number | ''>('');
+  const [maxCostPerWindow, setMaxCostPerWindow] = useState<number | ''>('');
+  const [maxTokensPerRequest, setMaxTokensPerRequest] = useState<number | ''>('');
+  const [maxTokensPerWindow, setMaxTokensPerWindow] = useState<number | ''>('');
+  const [windowSeconds, setWindowSeconds] = useState<number>(3600);
+  const [onUnknownPrice, setOnUnknownPrice] = useState<'block' | 'allow_and_flag'>('block');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -165,11 +171,29 @@ export function CombosPage() {
     setFormError(null);
 
     try {
+      const hasBudget =
+        maxCostPerRequest !== '' ||
+        maxCostPerWindow !== '' ||
+        maxTokensPerRequest !== '' ||
+        maxTokensPerWindow !== '';
+
+      const budgetPayload = hasBudget
+        ? {
+            max_cost_per_request: maxCostPerRequest !== '' ? Number(maxCostPerRequest) : null,
+            max_cost_per_window: maxCostPerWindow !== '' ? Number(maxCostPerWindow) : null,
+            max_tokens_per_request: maxTokensPerRequest !== '' ? Number(maxTokensPerRequest) : null,
+            max_tokens_per_window: maxTokensPerWindow !== '' ? Number(maxTokensPerWindow) : null,
+            window_seconds: windowSeconds || 3600,
+            on_unknown_price: onUnknownPrice,
+          }
+        : null;
+
       await api.createCombo({
         name: name.trim(),
         description: description.trim() || null,
         enabled: true,
         strategy,
+        budget: budgetPayload,
         policy: {
           maxAttempts,
           deadlineMs,
@@ -185,6 +209,10 @@ export function CombosPage() {
       setName('');
       setDescription('');
       setStrategy('fallback');
+      setMaxCostPerRequest('');
+      setMaxCostPerWindow('');
+      setMaxTokensPerRequest('');
+      setMaxTokensPerWindow('');
       setSelectedCandidates([]);
       await fetchData();
     } catch (err: any) {
@@ -339,6 +367,18 @@ export function CombosPage() {
                   <span>
                     Fallback: <strong>{combo.policy.allowFallback ? 'Enabled' : 'Disabled'}</strong>
                   </span>
+                  {combo.budget && (
+                    <span>
+                      Budget: <strong>
+                        {(combo.budget as any).max_cost_per_request ? `$${(combo.budget as any).max_cost_per_request}/req` : ''}
+                        {(combo.budget as any).max_cost_per_window ? ` $${(combo.budget as any).max_cost_per_window}/win` : ''}
+                        {(combo.budget as any).max_tokens_per_request ? ` ${(combo.budget as any).max_tokens_per_request} tok/req` : ''}
+                      </strong>
+                      <span className="badge badge-secondary" style={{ marginLeft: '4px', fontSize: '0.7rem' }}>
+                        {(combo.budget as any).on_unknown_price ?? 'block'}
+                      </span>
+                    </span>
+                  )}
                 </div>
 
                 {/* Candidate chain */}
@@ -601,6 +641,84 @@ export function CombosPage() {
                 />
                 Allow candidate fallback before stream commit
               </label>
+            </div>
+
+            {/* Budget & Limits Panel (§6.5, §6.6, Task 11.2) */}
+            <div className="form-group" style={{ background: 'rgba(255,255,255,0.02)', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
+              <label style={{ fontWeight: 'bold', marginBottom: '0.5rem', display: 'block' }}>
+                Pre-Spend Budgets & Policies (Optional)
+              </label>
+
+              <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.5rem' }}>
+                <div>
+                  <label className="meta-text">Max Cost / Request ($)</label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    className="form-control form-control-sm"
+                    placeholder="e.g. 0.05"
+                    value={maxCostPerRequest}
+                    onChange={(e) => setMaxCostPerRequest(e.target.value ? Number(e.target.value) : '')}
+                  />
+                </div>
+                <div>
+                  <label className="meta-text">Max Cost / Window ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    className="form-control form-control-sm"
+                    placeholder="e.g. 5.00"
+                    value={maxCostPerWindow}
+                    onChange={(e) => setMaxCostPerWindow(e.target.value ? Number(e.target.value) : '')}
+                  />
+                </div>
+              </div>
+
+              <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.5rem' }}>
+                <div>
+                  <label className="meta-text">Max Tokens / Request</label>
+                  <input
+                    type="number"
+                    className="form-control form-control-sm"
+                    placeholder="e.g. 8192"
+                    value={maxTokensPerRequest}
+                    onChange={(e) => setMaxTokensPerRequest(e.target.value ? Number(e.target.value) : '')}
+                  />
+                </div>
+                <div>
+                  <label className="meta-text">Max Tokens / Window</label>
+                  <input
+                    type="number"
+                    className="form-control form-control-sm"
+                    placeholder="e.g. 50000"
+                    value={maxTokensPerWindow}
+                    onChange={(e) => setMaxTokensPerWindow(e.target.value ? Number(e.target.value) : '')}
+                  />
+                </div>
+              </div>
+
+              <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                <div>
+                  <label className="meta-text">Window Duration (seconds)</label>
+                  <input
+                    type="number"
+                    className="form-control form-control-sm"
+                    value={windowSeconds}
+                    onChange={(e) => setWindowSeconds(Number(e.target.value))}
+                  />
+                </div>
+                <div>
+                  <label className="meta-text">On Unknown Price</label>
+                  <select
+                    className="form-control form-control-sm"
+                    value={onUnknownPrice}
+                    onChange={(e) => setOnUnknownPrice(e.target.value as any)}
+                  >
+                    <option value="block">block (Default: reject if unpriced)</option>
+                    <option value="allow_and_flag">allow_and_flag (Proceed flagged)</option>
+                  </select>
+                </div>
+              </div>
             </div>
 
             {/* Candidate Selector */}

@@ -608,6 +608,8 @@ export interface UsageQueryParams {
   provider?: string;
   status?: number;
   errorCategory?: string;
+  comboId?: string;
+  strategy?: string;
 }
 
 export interface UsageSummary {
@@ -620,6 +622,9 @@ export interface UsageSummary {
   p50LatencyMs: number;
   p90LatencyMs: number;
   p95LatencyMs: number;
+  totalCost: number;
+  costCurrency: string;
+  unknownCostCalls: number;
 }
 
 export const usageRepo = {
@@ -659,6 +664,12 @@ export const usageRepo = {
     }
     if (params.errorCategory) {
       conditions.push(eq(usageEvents.errorCategory, params.errorCategory));
+    }
+    if (params.comboId) {
+      conditions.push(eq(usageEvents.comboId, params.comboId));
+    }
+    if (params.strategy) {
+      conditions.push(eq(usageEvents.strategy, params.strategy));
     }
 
     if (params.cursor) {
@@ -705,13 +716,30 @@ export const usageRepo = {
     return { items, nextCursor };
   },
 
-  async querySummary(db: GatewayDb): Promise<UsageSummary> {
+  async querySummary(
+    db: GatewayDb,
+    filters?: { comboId?: string; strategy?: string },
+  ): Promise<UsageSummary> {
+    const whereConditions = [];
+    if (filters?.comboId) {
+      whereConditions.push(sql`combo_id = ${filters.comboId}`);
+    }
+    if (filters?.strategy) {
+      whereConditions.push(sql`strategy = ${filters.strategy}`);
+    }
+    const whereClause =
+      whereConditions.length > 0
+        ? sql`WHERE ${sql.join(whereConditions, sql` AND `)}`
+        : sql``;
+
     const res = await db.execute<{
       total: string;
       success_count: string;
       error_count: string;
       tokens_in: string;
       tokens_out: string;
+      total_cost: string;
+      unknown_cost_count: string;
       p50: string | null;
       p90: string | null;
       p95: string | null;
@@ -722,10 +750,13 @@ export const usageRepo = {
         COUNT(*) FILTER (WHERE status >= 400)::text as error_count,
         COALESCE(SUM(tokens_in), 0)::text as tokens_in,
         COALESCE(SUM(tokens_out), 0)::text as tokens_out,
+        COALESCE(SUM(cost_amount), 0)::text as total_cost,
+        COUNT(*) FILTER (WHERE cost_basis = 'unknown' OR cost_amount IS NULL)::text as unknown_cost_count,
         PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY latency_ms)::text as p50,
         PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY latency_ms)::text as p90,
         PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms)::text as p95
       FROM usage_events
+      ${whereClause}
     `);
 
     const row = res.rows[0];
@@ -744,6 +775,9 @@ export const usageRepo = {
       p50LatencyMs: Math.round(Number(row?.p50 ?? 0)),
       p90LatencyMs: Math.round(Number(row?.p90 ?? 0)),
       p95LatencyMs: Math.round(Number(row?.p95 ?? 0)),
+      totalCost: Math.round(Number(row?.total_cost ?? 0) * 1e6) / 1e6,
+      costCurrency: 'USD',
+      unknownCostCalls: Number(row?.unknown_cost_count ?? 0),
     };
   },
 

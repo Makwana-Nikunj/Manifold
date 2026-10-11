@@ -8,6 +8,7 @@ import type {
   ProviderPreset,
   SystemSettings,
   UsageEvent,
+  UsageStep,
   UsageSummary,
 } from './types.js';
 
@@ -149,6 +150,10 @@ export const api = {
     modelId: string;
     displayName: string;
     contextLimit?: number | null;
+    maxOutputTokens?: number | null;
+    priceInputPerMtok?: number | null;
+    priceOutputPerMtok?: number | null;
+    priceCurrency?: string | null;
     capabilities: GatewayModel['capabilities'];
     enabled?: boolean;
   }): Promise<GatewayModel> {
@@ -163,6 +168,10 @@ export const api = {
     data: {
       displayName?: string;
       contextLimit?: number | null;
+      maxOutputTokens?: number | null;
+      priceInputPerMtok?: number | null;
+      priceOutputPerMtok?: number | null;
+      priceCurrency?: string | null;
       capabilities?: Partial<GatewayModel['capabilities']>;
       enabled?: boolean;
     },
@@ -303,18 +312,30 @@ export const api = {
     cursor?: string;
     status?: number;
     provider?: string;
+    comboId?: string;
+    strategy?: string;
   }): Promise<{ items: UsageEvent[]; nextCursor: string | null; count: number }> {
     const params = new URLSearchParams();
     if (query?.limit) params.set('limit', String(query.limit));
     if (query?.cursor) params.set('cursor', query.cursor);
     if (query?.status) params.set('status', String(query.status));
     if (query?.provider) params.set('provider', query.provider);
+    if (query?.comboId) params.set('comboId', query.comboId);
+    if (query?.strategy) params.set('strategy', query.strategy);
     const qs = params.toString() ? `?${params.toString()}` : '';
     return request(`/api/admin/usage${qs}`);
   },
 
-  async getUsageSummary(): Promise<UsageSummary> {
-    return request('/api/admin/usage/summary');
+  async getUsageSummary(filters?: { comboId?: string; strategy?: string }): Promise<UsageSummary> {
+    const params = new URLSearchParams();
+    if (filters?.comboId) params.set('comboId', filters.comboId);
+    if (filters?.strategy) params.set('strategy', filters.strategy);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request(`/api/admin/usage/summary${qs}`);
+  },
+
+  async getUsageSteps(eventId: string): Promise<{ steps: UsageStep[] }> {
+    return request(`/api/admin/usage/${eventId}/steps`);
   },
 
   // Settings

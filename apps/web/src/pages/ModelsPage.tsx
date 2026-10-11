@@ -16,6 +16,9 @@ export function ModelsPage() {
   const [modelId, setModelId] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [contextLimit, setContextLimit] = useState<number | ''>('');
+  const [maxOutputTokens, setMaxOutputTokens] = useState<number | ''>('');
+  const [priceInput, setPriceInput] = useState<number | ''>('');
+  const [priceOutput, setPriceOutput] = useState<number | ''>('');
   const [capabilities, setCapabilities] = useState({
     chat: true,
     stream: true,
@@ -62,6 +65,10 @@ export function ModelsPage() {
         modelId,
         displayName,
         contextLimit: contextLimit === '' ? null : Number(contextLimit),
+        maxOutputTokens: maxOutputTokens === '' ? null : Number(maxOutputTokens),
+        priceInputPerMtok: priceInput === '' ? null : Number(priceInput),
+        priceOutputPerMtok: priceOutput === '' ? null : Number(priceOutput),
+        priceCurrency: 'USD',
         capabilities: {
           chat: capabilities.chat,
           stream: capabilities.stream,
@@ -75,6 +82,9 @@ export function ModelsPage() {
       setModelId('');
       setDisplayName('');
       setContextLimit('');
+      setMaxOutputTokens('');
+      setPriceInput('');
+      setPriceOutput('');
       await fetchData();
     } catch (err: any) {
       setFormError(err.message || 'Failed to create model');
@@ -136,6 +146,7 @@ export function ModelsPage() {
                 <th>Canonical Name</th>
                 <th>Display Name</th>
                 <th>Context</th>
+                <th>Pricing (In / Out)</th>
                 <th>Capabilities</th>
                 <th>Source</th>
                 <th>Enabled</th>
@@ -150,6 +161,18 @@ export function ModelsPage() {
                   </td>
                   <td>{m.displayName}</td>
                   <td>{m.contextLimit ? `${(m.contextLimit / 1000).toFixed(0)}k` : '—'}</td>
+                  <td>
+                    {m.priceInputPerMtok !== null || m.priceOutputPerMtok !== null ? (
+                      <div>
+                        <strong>
+                          ${m.priceInputPerMtok ?? 0} / ${m.priceOutputPerMtok ?? 0}
+                        </strong>
+                        <div className="meta-text">per Mtok</div>
+                      </div>
+                    ) : (
+                      <span className="badge badge-secondary">unknown</span>
+                    )}
+                  </td>
                   <td>
                     <div className="badge-group">
                       {m.capabilities.chat !== null && (
@@ -259,6 +282,42 @@ export function ModelsPage() {
                 value={contextLimit}
                 onChange={(e) => setContextLimit(e.target.value ? Number(e.target.value) : '')}
               />
+            </div>
+
+            <div className="form-group">
+              <label>Max Output Tokens</label>
+              <input
+                type="number"
+                className="form-control"
+                placeholder="e.g. 4096 or 16384"
+                value={maxOutputTokens}
+                onChange={(e) => setMaxOutputTokens(e.target.value ? Number(e.target.value) : '')}
+              />
+            </div>
+
+            <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+              <div className="form-group">
+                <label>Input Price ($ / Mtok)</label>
+                <input
+                  type="number"
+                  step="0.0001"
+                  className="form-control"
+                  placeholder="e.g. 2.50 (leave empty for unknown)"
+                  value={priceInput}
+                  onChange={(e) => setPriceInput(e.target.value ? Number(e.target.value) : '')}
+                />
+              </div>
+              <div className="form-group">
+                <label>Output Price ($ / Mtok)</label>
+                <input
+                  type="number"
+                  step="0.0001"
+                  className="form-control"
+                  placeholder="e.g. 10.00 (leave empty for unknown)"
+                  value={priceOutput}
+                  onChange={(e) => setPriceOutput(e.target.value ? Number(e.target.value) : '')}
+                />
+              </div>
             </div>
 
             <div className="form-group">

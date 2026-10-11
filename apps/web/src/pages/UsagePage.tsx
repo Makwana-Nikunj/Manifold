@@ -2,10 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Modal } from '../components/Modal.js';
 import { EmptyState, ErrorState, LoadingSpinner } from '../components/StateViews.js';
-import type { UsageEvent } from '../types.js';
+import type { UsageEvent, UsageStep, UsageSummary } from '../types.js';
 
 export function UsagePage() {
   const [events, setEvents] = useState<UsageEvent[]>([]);
+  const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -14,29 +15,47 @@ export function UsagePage() {
   // Filters
   const [filterProvider, setFilterProvider] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<string>('');
+  const [filterCombo, setFilterCombo] = useState<string>('');
+  const [filterStrategy, setFilterStrategy] = useState<string>('');
 
-  // Selected event for attempt trail modal
+  // Selected event for attempt trail & step drilldown modal
   const [selectedEvent, setSelectedEvent] = useState<UsageEvent | null>(null);
+  const [eventSteps, setEventSteps] = useState<UsageStep[]>([]);
+  const [loadingSteps, setLoadingSteps] = useState(false);
 
-  const fetchEvents = async (cursor?: string, append = false) => {
+  const fetchEventsAndSummary = async (cursor?: string, append = false) => {
     if (append) setLoadingMore(true);
     else setLoading(true);
     setError(null);
 
     try {
-      const res = await api.getUsage({
-        limit: 25,
-        cursor,
-        provider: filterProvider || undefined,
-        status: filterStatus ? Number(filterStatus) : undefined,
-      });
+      const [usageRes, summaryRes] = await Promise.all([
+        api.getUsage({
+          limit: 25,
+          cursor,
+          provider: filterProvider || undefined,
+          status: filterStatus ? Number(filterStatus) : undefined,
+          comboId: filterCombo || undefined,
+          strategy: filterStrategy || undefined,
+        }),
+        !cursor
+          ? api.getUsageSummary({
+              comboId: filterCombo || undefined,
+              strategy: filterStrategy || undefined,
+            })
+          : Promise.resolve(null),
+      ]);
 
       if (append) {
-        setEvents((prev) => [...prev, ...res.items]);
+        setEvents((prev) => [...prev, ...usageRes.items]);
       } else {
-        setEvents(res.items);
+        setEvents(usageRes.items);
       }
-      setNextCursor(res.nextCursor);
+      setNextCursor(usageRes.nextCursor);
+
+      if (summaryRes) {
+        setSummary(summaryRes);
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to fetch usage logs');
     } finally {
@@ -46,18 +65,33 @@ export function UsagePage() {
   };
 
   useEffect(() => {
-    void fetchEvents();
-  }, [filterProvider, filterStatus]);
+    void fetchEventsAndSummary();
+  }, [filterProvider, filterStatus, filterCombo, filterStrategy]);
 
   const handleLoadMore = () => {
     if (nextCursor) {
-      void fetchEvents(nextCursor, true);
+      void fetchEventsAndSummary(nextCursor, true);
+    }
+  };
+
+  const handleOpenTrail = async (ev: UsageEvent) => {
+    setSelectedEvent(ev);
+    setEventSteps([]);
+    setLoadingSteps(true);
+    try {
+      const res = await api.getUsageSteps(ev.id);
+      setEventSteps(res.steps || []);
+    } catch {
+      // Step drilldown is optional; attempt array remains available
+      setEventSteps([]);
+    } finally {
+      setLoadingSteps(false);
     }
   };
 
   if (loading && events.length === 0) return <LoadingSpinner text="Loading usage logs..." />;
   if (error && events.length === 0)
-    return <ErrorState message={error} onRetry={() => fetchEvents()} />;
+    return <ErrorState message={error} onRetry={() => fetchEventsAndSummary()} />;
 
   return (
     <div className="page-container">
@@ -65,12 +99,37 @@ export function UsagePage() {
         <div>
           <h2>Usage & Inference Events</h2>
           <p className="page-subtitle">
-            Keyset-paginated inference requests, latency logs, and candidate attempt trails
+            Keyset-paginated inference requests, latency logs, cost tracking, and granular step drill-downs
           </p>
         </div>
 
         {/* Filters */}
         <div className="filters-row">
+          <input
+            type="text"
+            className="form-control form-control-sm"
+            placeholder="Filter Combo ID..."
+            value={filterCombo}
+            onChange={(e) => setFilterCombo(e.target.value)}
+          />
+
+          <select
+            className="form-control form-control-sm"
+            value={filterStrategy}
+            onChange={(e) => setFilterStrategy(e.target.value)}
+          >
+            <option value="">All Strategies</option>
+            <option value="fallback">Fallback (Priority)</option>
+            <option value="round_robin">Round Robin</option>
+            <option value="weighted">Weighted</option>
+            <option value="least_in_flight">Least In Flight</option>
+            <option value="p2c">Power-of-2-Choices</option>
+            <option value="last_known_good">Last Known Good</option>
+            <option value="cost_optimized">Cost Optimized</option>
+            <option value="context_optimized">Context Optimized</option>
+            <option value="smart">Smart Rules</option>
+          </select>
+
           <select
             className="form-control form-control-sm"
             value={filterStatus}
@@ -78,16 +137,54 @@ export function UsagePage() {
           >
             <option value="">All Statuses</option>
             <option value="200">200 OK</option>
-            <option value="429">429 Rate Limited</option>
+            <option value="400">400 Bad Request</option>
+            <option value="429">429 Rate / Budget</option>
             <option value="502">502 Upstream Failed</option>
             <option value="504">504 Deadline Exceeded</option>
           </select>
 
-          <button className="btn btn-secondary btn-sm" onClick={() => fetchEvents()}>
+          <button className="btn btn-secondary btn-sm" onClick={() => fetchEventsAndSummary()}>
             Refresh
           </button>
         </div>
       </div>
+
+      {/* Usage & Cost Summary Cards (§6.5, §6.12, Task 11.7) */}
+      {summary && (
+        <div className="summary-cards-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+          <div className="card" style={{ padding: '1rem' }}>
+            <div className="meta-text">Total Requests</div>
+            <div style={{ fontSize: '1.5rem', fontWeight: 'bold' }}>{summary.totalRequests.toLocaleString()}</div>
+            <div className="meta-text">{summary.successfulRequests} success / {summary.errorRequests} errors</div>
+          </div>
+
+          <div className="card" style={{ padding: '1rem' }}>
+            <div className="meta-text">Total Tokens</div>
+            <div style={{ fontSize: '1.5rem', fontWeight: 'bold' }}>
+              {(summary.totalTokensIn + summary.totalTokensOut).toLocaleString()}
+            </div>
+            <div className="meta-text">
+              {summary.totalTokensIn.toLocaleString()} in / {summary.totalTokensOut.toLocaleString()} out
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: '1rem' }}>
+            <div className="meta-text">Total Known Spend</div>
+            <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--color-primary, #6366f1)' }}>
+              ${summary.totalCost.toFixed(4)} {summary.costCurrency || 'USD'}
+            </div>
+            <div className="meta-text">Actual & estimate committed charges</div>
+          </div>
+
+          <div className="card" style={{ padding: '1rem' }}>
+            <div className="meta-text">Always-Visible Unknown Cost</div>
+            <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: summary.unknownCostCalls > 0 ? '#f59e0b' : '#10b981' }}>
+              {summary.unknownCostCalls.toLocaleString()} calls
+            </div>
+            <div className="meta-text">Excluded from currency totals (§6.5)</div>
+          </div>
+        </div>
+      )}
 
       {events.length === 0 ? (
         <EmptyState
@@ -102,9 +199,10 @@ export function UsagePage() {
                 <th>Time</th>
                 <th>Requested</th>
                 <th>Served By</th>
+                <th>Cost / Basis</th>
                 <th>Status</th>
                 <th>Latency</th>
-                <th>Tokens (In/Out)</th>
+                <th>Tokens</th>
                 <th>Attempts</th>
                 <th>Details</th>
               </tr>
@@ -118,10 +216,27 @@ export function UsagePage() {
                   </td>
                   <td>
                     <code>{ev.requested}</code>
+                    {ev.strategy && <div className="meta-text">Strategy: {ev.strategy}</div>}
                   </td>
                   <td>
                     <strong>{ev.selectedProvider}</strong>
                     <div className="meta-text">{ev.selectedModel}</div>
+                  </td>
+                  <td>
+                    {ev.costAmount != null ? (
+                      <div>
+                        <strong>${ev.costAmount.toFixed(4)}</strong>
+                        {ev.costBasis === 'estimate' && (
+                          <span className="badge badge-warning" style={{ marginLeft: '4px', fontSize: '0.7rem' }}>
+                            est
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="badge badge-secondary" style={{ fontSize: '0.75rem' }}>
+                        unknown
+                      </span>
+                    )}
                   </td>
                   <td>
                     <span
@@ -156,8 +271,8 @@ export function UsagePage() {
                     </span>
                   </td>
                   <td>
-                    <button className="btn btn-ghost btn-xs" onClick={() => setSelectedEvent(ev)}>
-                      Trail →
+                    <button className="btn btn-ghost btn-xs" onClick={() => handleOpenTrail(ev)}>
+                      Drill-down →
                     </button>
                   </td>
                 </tr>
@@ -179,10 +294,10 @@ export function UsagePage() {
         </div>
       )}
 
-      {/* Attempt Trail Modal */}
+      {/* Attempt Trail & Step Drill-down Modal (§6.12, Task 11.7) */}
       {selectedEvent && (
         <Modal
-          title={`Attempt Trail: ${selectedEvent.requestId}`}
+          title={`Inference Request Trace: ${selectedEvent.requestId}`}
           onClose={() => setSelectedEvent(null)}
         >
           <div className="trail-modal">
@@ -195,10 +310,51 @@ export function UsagePage() {
                 {selectedEvent.selectedModel})
               </div>
               <div>
-                Overall Status: <strong>{selectedEvent.status}</strong> ({selectedEvent.latencyMs}{' '}
-                ms)
+                Overall Status: <strong>{selectedEvent.status}</strong> ({selectedEvent.latencyMs} ms)
+              </div>
+              <div>
+                Cost: <strong>{selectedEvent.costAmount != null ? `$${selectedEvent.costAmount.toFixed(4)} (${selectedEvent.costBasis})` : 'unknown'}</strong>
               </div>
             </div>
+
+            {/* Granular Usage Steps (Task 11.6 & Task 11.7) */}
+            <h4>Granular Execution Steps</h4>
+            {loadingSteps ? (
+              <p className="meta-text">Loading step details...</p>
+            ) : eventSteps.length > 0 ? (
+              <table className="data-table" style={{ marginBottom: '1.5rem' }}>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Role</th>
+                    <th>Target</th>
+                    <th>Status</th>
+                    <th>Latency</th>
+                    <th>Tokens</th>
+                    <th>Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {eventSteps.map((step) => (
+                    <tr key={step.id}>
+                      <td>{step.stepIndex}</td>
+                      <td><code>{step.role}</code></td>
+                      <td>{step.provider}/{step.modelId}</td>
+                      <td>
+                        <span className={`status-pill ${step.status < 300 ? 'status-healthy' : 'status-danger'}`}>
+                          {step.status}
+                        </span>
+                      </td>
+                      <td>{step.latencyMs}ms</td>
+                      <td>{step.tokensIn ?? 0} / {step.tokensOut ?? 0}</td>
+                      <td>{step.costAmount != null ? `$${step.costAmount.toFixed(4)}` : 'unknown'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="meta-text" style={{ marginBottom: '1rem' }}>No individual step records logged.</p>
+            )}
 
             <h4>Attempts Chronology</h4>
             {selectedEvent.attempts && selectedEvent.attempts.length > 0 ? (

@@ -299,6 +299,16 @@ export const ComboCandidateInputSchema = z.object({
 });
 export type ComboCandidateInput = z.infer<typeof ComboCandidateInputSchema>;
 
+export const ComboBudgetSchema = z.object({
+  on_unknown_price: z.enum(['block', 'allow_and_flag']).default('block').optional(),
+  max_cost_per_request: z.number().positive().nullable().optional(),
+  max_tokens_per_request: z.number().int().positive().nullable().optional(),
+  max_cost_per_window: z.number().positive().nullable().optional(),
+  max_tokens_per_window: z.number().int().positive().nullable().optional(),
+  window_seconds: z.number().int().positive().default(3600).optional(),
+});
+export type ComboBudgetConfig = z.infer<typeof ComboBudgetSchema>;
+
 export const CreateComboSchema = z.object({
   id: z.string().optional(),
   name: z
@@ -356,5 +366,13 @@ export const UsageQuerySchema = z.object({
   provider: z.string().optional(),
   status: z.coerce.number().int().optional(),
   errorCategory: z.string().optional(),
+  comboId: z.string().optional(),
+  strategy: z.string().optional(),
 });
 export type UsageQueryInput = z.infer<typeof UsageQuerySchema>;
+
+export const UsageSummaryQuerySchema = z.object({
+  comboId: z.string().optional(),
+  strategy: z.string().optional(),
+});
+export type UsageSummaryQueryInput = z.infer<typeof UsageSummaryQuerySchema>;

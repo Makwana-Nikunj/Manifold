@@ -156,6 +156,37 @@ export function validateComboConfig(
     }
   }
 
+  // 5. Budget validation (§6.5, Task 11.4)
+  if (input.budget) {
+    const budget = input.budget;
+    const windowSec = typeof budget['window_seconds'] === 'number' ? budget['window_seconds'] : 3600;
+    if (windowSec < 60 || windowSec > 2_592_000) {
+      errors.push('Budget window_seconds must be between 60 and 2,592,000 (30 days).');
+    }
+
+    const hasCurrencyBudget =
+      typeof budget['max_cost_per_request'] === 'number' || typeof budget['max_cost_per_window'] === 'number';
+    const onUnknownPrice = typeof budget['on_unknown_price'] === 'string' ? budget['on_unknown_price'] : 'block';
+
+    if (hasCurrencyBudget && snapshot) {
+      for (const cand of candidates) {
+        const canonical = `${cand.provider}/${cand.modelId}`;
+        const model = snapshot.models.get(canonical);
+        if (!model || model.priceInputPerMtok == null || model.priceOutputPerMtok == null) {
+          if (onUnknownPrice === 'block') {
+            warnings.push(
+              `Target '${canonical}' lacks pricing information while budget policy is 'block'. Calls routing to this target will be blocked.`,
+            );
+          } else {
+            warnings.push(
+              `Target '${canonical}' lacks pricing information. Calls routing to this target will be flagged and excluded from cost totals.`,
+            );
+          }
+        }
+      }
+    }
+  }
+
   return {
     valid: errors.length === 0,
     errors,

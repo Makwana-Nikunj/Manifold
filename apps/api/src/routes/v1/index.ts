@@ -1,12 +1,16 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { KeyScope } from '@manifold/shared';
+import type { KeyScope, ComboBudgetConfig } from '@manifold/shared';
 import { ErrorCode } from '@manifold/shared';
 import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { logger } from '../../observability/index.js';
 import { defaultAttemptRunner, MIN_ATTEMPT_BUDGET_MS } from '../../services/attempt-runner.js';
 import { defaultConcurrencyLimiter } from '../../services/concurrency-limiter.js';
+import { defaultKeyRateLimiter } from '../../services/rate-limiter.js';
+import { defaultBudgetLedger } from '../../services/budget-ledger.js';
+import { calculateActualCost, calculatePreFlightEstimate } from '../../services/cost-calculator.js';
+import { estimateInputTokens } from '../../services/context-estimate.js';
 import { lastKnownGoodOrderingStrategy } from '../../services/ordering/last-known-good.js';
 import {
   defaultHealthState,
@@ -227,6 +231,66 @@ export async function v1Routes(fastify: FastifyInstance) {
         const globalDeadline = startTime + routePlan.policy.deadlineMs;
         const ttftTimeout = routePlan.policy.ttftTimeoutMs;
 
+        // Rate-limit units check per key (§6.5, Task 11.5)
+        if (request.gatewayKey) {
+          const plannedUnits = candidates.length;
+          const rateCheck = defaultKeyRateLimiter.consume(request.gatewayKey.id, plannedUnits, startTime);
+          if (!rateCheck.allowed) {
+            reply.header('Retry-After', rateCheck.resetInSeconds);
+            throw new GatewayError({
+              code: ErrorCode.RATE_LIMITED,
+              message: `API key rate limit exceeded. Planned ${plannedUnits} upstream units; remaining: ${rateCheck.remaining}.`,
+              status: 429,
+              retryable: true,
+              retryAfter: rateCheck.resetInSeconds,
+            });
+          }
+        }
+
+        // Budget reservation for combos (§6.5, §6.6, Task 11.4)
+        let activeReservationId: string | null = null;
+        const comboName = routePlan.type === 'combo' ? routePlan.canonicalName.replace(/^combo\//, '') : null;
+        const comboRecord = comboName ? snapshot.combos.get(comboName) : null;
+        const comboBudget = (comboRecord?.budget ?? null) as ComboBudgetConfig | null;
+
+        if (comboRecord && comboBudget) {
+          const estTokens = estimateInputTokens(validatedReq);
+          const firstCandidate = candidates[0];
+          let estCost: number | null = null;
+          if (firstCandidate) {
+            const mRecord = snapshot.models.get(`${firstCandidate.provider}/${firstCandidate.modelId}`);
+            const estResult = calculatePreFlightEstimate(mRecord, estTokens, validatedReq.max_tokens);
+            estCost = estResult.amount;
+          }
+
+          const reservationRes = defaultBudgetLedger.reserve(
+            comboRecord.id,
+            comboBudget,
+            [
+              {
+                estimatedCost: estCost,
+                estimatedTokens: estTokens + (validatedReq.max_tokens ?? 4096),
+                candidateKey: firstCandidate ? `${firstCandidate.provider}/${firstCandidate.modelId}` : undefined,
+              },
+            ],
+            startTime,
+          );
+
+          if (!reservationRes.ok) {
+            if (reservationRes.retryAfter) {
+              reply.header('Retry-After', reservationRes.retryAfter);
+            }
+            throw new GatewayError({
+              code: reservationRes.code,
+              message: reservationRes.message,
+              status: reservationRes.status,
+              retryAfter: reservationRes.retryAfter,
+            });
+          }
+
+          activeReservationId = reservationRes.reservations[0]?.id ?? null;
+        }
+
         const requestSignal = request.abortController?.signal ?? new AbortController().signal;
 
         let attemptCount = 0;
@@ -307,6 +371,22 @@ export async function v1Routes(fastify: FastifyInstance) {
 
               defaultHealthState.recordSuccess(candidate.account.id, candidate.modelId);
 
+              // Calculate actual cost & commit reservation (§6.5, §6.6)
+              const servingModelRecord = snapshot.models.get(`${servingProvider}/${servingModel}`);
+              const actualCost = calculateActualCost(servingModelRecord, outcome.tokensIn, outcome.tokensOut);
+              let finalCost = actualCost.amount;
+              let finalBasis = actualCost.basis;
+
+              if (activeReservationId) {
+                const commitRes = defaultBudgetLedger.commit(activeReservationId, {
+                  actualCost: actualCost.amount,
+                  actualTokens: (outcome.tokensIn ?? 0) + (outcome.tokensOut ?? 0),
+                });
+                finalCost = commitRes.chargedCost;
+                finalBasis = commitRes.costBasis;
+                activeReservationId = null;
+              }
+
               defaultUsageBuffer.push({
                 id: crypto.randomUUID(),
                 ts: new Date(),
@@ -327,6 +407,10 @@ export async function v1Routes(fastify: FastifyInstance) {
                 comboId: routePlan.type === 'combo' ? routePlan.canonicalName : null,
                 strategy: routePlan.strategy ?? null,
                 upstreamCalls: attempts.length,
+                costAmount: finalCost,
+                costCurrency: 'USD',
+                costBasis: finalBasis,
+                costCharge: finalCost !== null ? finalCost.toString() : null,
               });
 
               return await reply.status(200).send(outcome.data);
@@ -338,6 +422,20 @@ export async function v1Routes(fastify: FastifyInstance) {
             const servingProvider = outcome.servingProvider;
             const servingModel = outcome.servingModel;
             const ttftMs = outcome.ttftMs;
+
+            // Commit reservation for stream
+            let streamCost: number | null = null;
+            let streamBasis: 'actual' | 'estimate' | 'unknown' = 'unknown';
+
+            if (activeReservationId) {
+              const commitRes = defaultBudgetLedger.commit(activeReservationId, {
+                actualCost: null,
+                actualTokens: null,
+              });
+              streamCost = commitRes.chargedCost;
+              streamBasis = commitRes.costBasis;
+              activeReservationId = null;
+            }
 
             // Structured request log line (§6.14 Task 3.10)
             logger.info(
@@ -373,6 +471,10 @@ export async function v1Routes(fastify: FastifyInstance) {
               comboId: routePlan.type === 'combo' ? routePlan.canonicalName : null,
               strategy: routePlan.strategy ?? null,
               upstreamCalls: attempts.length,
+              costAmount: streamCost,
+              costCurrency: 'USD',
+              costBasis: streamBasis,
+              costCharge: streamCost !== null ? streamCost.toString() : null,
             });
 
             // Commit SSE response headers on raw Node response and Fastify reply
@@ -520,6 +622,11 @@ export async function v1Routes(fastify: FastifyInstance) {
         }
 
         // All candidates failed before commit (§6.7)
+        if (activeReservationId) {
+          defaultBudgetLedger.release(activeReservationId);
+          activeReservationId = null;
+        }
+
         defaultUsageBuffer.push({
           id: crypto.randomUUID(),
           ts: new Date(),
@@ -537,6 +644,13 @@ export async function v1Routes(fastify: FastifyInstance) {
           tokensOut: null,
           attempts,
           fallbackCount: attemptCount > 0 ? attemptCount - 1 : 0,
+          comboId: routePlan.type === 'combo' ? routePlan.canonicalName : null,
+          strategy: routePlan.strategy ?? null,
+          upstreamCalls: attempts.length,
+          costAmount: null,
+          costCurrency: 'USD',
+          costBasis: 'unknown',
+          costCharge: null,
         });
 
         if (lastErrorCategory === 'rate_limited') {

@@ -195,3 +195,29 @@ Virtual models are requested via `model: combo/<name>`. They resolve to candidat
 8. **`cost_optimized`**: Orders ascending by known expected cost; models with unknown pricing placed last or excluded.
 9. **`smart`**: Pure first-match rules engine over capabilities, input token estimates, and declared `x-gateway-task` hints.
 
+---
+
+## 7. Pricing, Budgets, and Cost Tracking (§6.5, §6.6)
+
+### Pre-Spend Budget Enforcement
+Budgets are enforced **before** upstream work begins via the in-memory `BudgetLedger`:
+1. **Per-Request Limits**: Evaluated against pre-flight upper-bound token and cost estimates. If the estimated cost exceeds `max_cost_per_request` or estimated tokens exceed `max_tokens_per_request`, the request is immediately rejected with HTTP `400` (`request_exceeds_budget`).
+2. **Windowed Limits**: Tracks active spend and reserved in-flight work across a sliding/fixed window of `window_seconds` (default 3,600s / 1 hour). If `spent + reserved + estimate` exceeds `max_cost_per_window` or `max_tokens_per_window`, the gateway responds with HTTP `429` (`budget_exceeded`) and includes a `Retry-After: <seconds>` header indicating the remaining time until window reset.
+3. **Atomic Reservation**: Concurrent fan-outs and parallel orchestrator steps reserve their budget atomically up front, preventing parallel work from collectively overshooting limits.
+4. **Commit & Release**:
+   - On completion: Actual provider-reported tokens and known prices replace the reservation. If actual cost is unknown, the reservation remains as the charge and is labeled an `estimate`.
+   - On abort/failure: Reservations are cleanly released back to the ledger with zero currency spend charged.
+
+### Unknown Pricing Policy (`on_unknown_price`)
+- **`block`** (Default): If a combo defines currency budgets and a target model lacks pricing information, requests are blocked with HTTP `400` (`unknown_price_blocked`).
+- **`allow_and_flag`**: Explicit opt-in. Requests to unpriced models proceed, are flagged in the trace, and are excluded from currency spend totals.
+- **Token Budgets**: `max_tokens_per_request` and window token caps work unconditionally without pricing data.
+
+### Boot Hydration & Approximation Notes
+- On server boot, the gateway executes a single SQL aggregate over persisted `usage_events` (last 24 hours) to hydrate in-memory window counters.
+- **Approximation Note**: Hydration restores window baselines to prevent spend from zeroing out on restart. If events were dropped by the in-memory ring buffer under high load, persisted records represent a safe lower-bound approximation.
+
+### Rate-Limit Units
+- API keys are protected by unit-based rate limiting. Single-model requests consume 1 unit. Virtual model combos charge their planned upstream call capacity (up to the system cap of 8 calls) to defend against fan-out cost-amplification attacks.
+
+
