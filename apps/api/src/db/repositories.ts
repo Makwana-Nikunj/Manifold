@@ -10,6 +10,7 @@ import {
   providerAccounts,
   settings,
   usageEvents,
+  usageSteps,
   type ApiKey,
   type Combo,
   type ComboCandidate,
@@ -19,12 +20,24 @@ import {
   type NewModel,
   type NewProviderAccount,
   type NewUsageEvent,
+  type NewUsageStep,
   type ProviderAccount,
   type UsageEvent,
+  type UsageStep,
 } from './schema.js';
 import * as schema from './schema.js';
 
-export type { ApiKey, Combo, ComboCandidate, Model, NewUsageEvent, ProviderAccount, UsageEvent };
+export type {
+  ApiKey,
+  Combo,
+  ComboCandidate,
+  Model,
+  NewUsageEvent,
+  NewUsageStep,
+  ProviderAccount,
+  UsageEvent,
+  UsageStep,
+};
 export type GatewayDb = NodePgDatabase<typeof schema>;
 export type GatewayTx = Parameters<Parameters<GatewayDb['transaction']>[0]>[0];
 
@@ -263,7 +276,13 @@ export const modelsRepo = {
           set: {
             displayName: model.displayName,
             contextLimit: model.contextLimit,
+            maxOutputTokens: model.maxOutputTokens,
             capabilities: model.capabilities,
+            priceInputPerMtok: model.priceInputPerMtok,
+            priceOutputPerMtok: model.priceOutputPerMtok,
+            priceCurrency: model.priceCurrency,
+            priceSource: model.priceSource,
+            priceUpdatedAt: model.priceUpdatedAt,
             enabled: model.enabled,
             source: model.source,
             updatedAt: new Date(),
@@ -318,6 +337,8 @@ export interface ComboWithCandidates extends Combo {
 export interface CandidateInput {
   provider: string;
   modelId: string;
+  group?: string;
+  weight?: number | null;
   accountAllowlist?: string[] | null;
   settings?: Record<string, unknown> | null;
 }
@@ -367,6 +388,10 @@ export const combosRepo = {
           set: {
             description: comboData.description,
             enabled: comboData.enabled,
+            strategy: comboData.strategy,
+            strategyConfig: comboData.strategyConfig,
+            budget: comboData.budget,
+            schemaVersion: comboData.schemaVersion,
             policy: comboData.policy,
             updatedAt: new Date(),
           },
@@ -385,9 +410,11 @@ export const combosRepo = {
           .values({
             id: crypto.randomUUID(),
             comboId: savedCombo.id,
+            group: cand.group ?? 'main',
             position: index,
             provider: cand.provider,
             modelId: cand.modelId,
+            weight: cand.weight ?? null,
             accountAllowlist: cand.accountAllowlist ?? null,
             settings: cand.settings ?? null,
           })
@@ -451,9 +478,11 @@ export const combosRepo = {
           .values({
             id: crypto.randomUUID(),
             comboId,
+            group: cand.group ?? 'main',
             position: index,
             provider: cand.provider,
             modelId: cand.modelId,
+            weight: cand.weight ?? null,
             accountAllowlist: cand.accountAllowlist ?? null,
             settings: cand.settings ?? null,
           })
@@ -597,6 +626,19 @@ export const usageRepo = {
   async insertBatch(db: GatewayDb, events: NewUsageEvent[]): Promise<void> {
     if (events.length === 0) return;
     await db.insert(usageEvents).values(events);
+  },
+
+  async insertStepsBatch(db: GatewayDb, steps: NewUsageStep[]): Promise<void> {
+    if (steps.length === 0) return;
+    await db.insert(usageSteps).values(steps);
+  },
+
+  async getStepsForEvent(db: GatewayDb, eventId: string): Promise<UsageStep[]> {
+    return await db
+      .select()
+      .from(usageSteps)
+      .where(eq(usageSteps.eventId, eventId))
+      .orderBy(usageSteps.stepIndex);
   },
 
   async queryEvents(

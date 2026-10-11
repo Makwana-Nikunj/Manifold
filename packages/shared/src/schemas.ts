@@ -54,6 +54,7 @@ export const EnvironmentConfigSchema = z.object({
   ADMIN_PASSWORD_HASH: z.string().min(1),
   MAX_UPSTREAM_CONCURRENCY: z.coerce.number().int().min(1).max(256).default(32),
   USAGE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  ENABLE_NEW_STRATEGIES: z.coerce.boolean().default(false),
 });
 
 export type EnvironmentConfig = z.infer<typeof EnvironmentConfigSchema>;
@@ -232,6 +233,11 @@ export const CreateModelSchema = z.object({
   capabilities: ModelCapabilitiesSchema,
   enabled: z.boolean().default(true),
   source: z.string().default('manual'),
+  priceInputPerMtok: z.number().min(0).nullable().optional(),
+  priceOutputPerMtok: z.number().min(0).nullable().optional(),
+  priceCurrency: z.string().default('USD').nullable().optional(),
+  priceSource: z.string().nullable().optional(),
+  maxOutputTokens: z.number().int().positive().nullable().optional(),
 });
 export type CreateModelInput = z.infer<typeof CreateModelSchema>;
 
@@ -240,10 +246,34 @@ export const UpdateModelSchema = z.object({
   contextLimit: z.number().int().positive().nullable().optional(),
   capabilities: ModelCapabilitiesSchema.optional(),
   enabled: z.boolean().optional(),
+  priceInputPerMtok: z.number().min(0).nullable().optional(),
+  priceOutputPerMtok: z.number().min(0).nullable().optional(),
+  priceCurrency: z.string().nullable().optional(),
+  priceSource: z.string().nullable().optional(),
+  maxOutputTokens: z.number().int().positive().nullable().optional(),
 });
 export type UpdateModelInput = z.infer<typeof UpdateModelSchema>;
 
 // Combos
+export const ComboStrategySchema = z
+  .enum([
+    'fallback',
+    'priority',
+    'round_robin',
+    'weighted',
+    'least_in_flight',
+    'p2c',
+    'last_known_good',
+    'cost_optimized',
+    'context_optimized',
+    'smart',
+    'parallel_compare',
+    'synthesis',
+    'pipeline',
+  ])
+  .default('fallback');
+export type ComboStrategy = z.infer<typeof ComboStrategySchema>;
+
 export const ComboPolicySchema = z.object({
   maxAttempts: z.number().int().min(1).max(10).default(3),
   deadlineMs: z.number().int().min(1000).max(300000).default(60000),
@@ -256,7 +286,14 @@ export type ComboPolicyInput = z.infer<typeof ComboPolicySchema>;
 
 export const ComboCandidateInputSchema = z.object({
   provider: z.string().min(1, 'Candidate provider is required'),
-  modelId: z.string().min(1, 'Candidate modelId is required'),
+  modelId: z
+    .string()
+    .min(1, 'Candidate modelId is required')
+    .refine((m) => !m.startsWith('combo/'), {
+      message: 'Nested combos are forbidden: candidate cannot target another combo (Rule R-39)',
+    }),
+  group: z.string().default('main'),
+  weight: z.number().int().min(1).max(1000).nullable().optional(),
   accountAllowlist: z.array(z.string()).nullable().optional(),
   settings: z.record(z.unknown()).nullable().optional(),
 });
@@ -270,6 +307,9 @@ export const CreateComboSchema = z.object({
     .regex(/^[a-zA-Z0-9_-]+$/, 'Name must be alphanumeric with dashes or underscores'),
   description: z.string().nullable().optional(),
   enabled: z.boolean().default(true),
+  strategy: ComboStrategySchema.default('fallback'),
+  strategyConfig: z.record(z.unknown()).nullable().optional(),
+  budget: z.record(z.unknown()).nullable().optional(),
   policy: ComboPolicySchema,
   candidates: z.array(ComboCandidateInputSchema).min(1, 'At least one candidate is required'),
 });
@@ -283,6 +323,9 @@ export const UpdateComboSchema = z.object({
     .optional(),
   description: z.string().nullable().optional(),
   enabled: z.boolean().optional(),
+  strategy: ComboStrategySchema.optional(),
+  strategyConfig: z.record(z.unknown()).nullable().optional(),
+  budget: z.record(z.unknown()).nullable().optional(),
   policy: ComboPolicySchema.optional(),
 });
 export type UpdateComboInput = z.infer<typeof UpdateComboSchema>;

@@ -85,3 +85,15 @@ export const SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;
 
 /** Default key rotation grace period (24 hours in milliseconds) */
 export const DEFAULT_KEY_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
+
+/** Maximum fan-out in multi-call strategies (parallel/synthesis) (§6.4) */
+export const MAX_STRATEGY_FAN_OUT = 4;
+
+/** Maximum sequential pipeline stages (§6.4) */
+export const MAX_PIPELINE_STAGES = 5;
+
+/** Maximum total upstream calls per combo run (§6.4) */
+export const MAX_COMBO_UPSTREAM_CALLS = 8;
+
+/** Default usage steps buffer cap (events + steps) (§6.10) */
+export const USAGE_STEPS_BUFFER_MAX = 20_000;

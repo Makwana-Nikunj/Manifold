@@ -29,6 +29,7 @@ describe('SnapshotManager', () => {
     ADMIN_PASSWORD_HASH: 'testhash',
     MAX_UPSTREAM_CONCURRENCY: 32,
     USAGE_RETENTION_DAYS: 30,
+    ENABLE_NEW_STRATEGIES: false,
   };
 
   const mockDb = {} as unknown as GatewayDb;
@@ -65,7 +66,13 @@ describe('SnapshotManager', () => {
         modelId: 'gpt-4o',
         displayName: 'GPT-4o',
         contextLimit: 128000,
+        maxOutputTokens: null,
         capabilities: { chat: true, stream: true, tools: true, vision: true },
+        priceInputPerMtok: null,
+        priceOutputPerMtok: null,
+        priceCurrency: 'USD',
+        priceSource: null,
+        priceUpdatedAt: null,
         enabled: true,
         source: 'manual',
         createdAt: new Date(),

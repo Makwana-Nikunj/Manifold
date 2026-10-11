@@ -5,7 +5,7 @@ import { ErrorCode } from '@manifold/shared';
 import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { logger } from '../../observability/index.js';
-import { OpenAICompatAdapter } from '../../providers/openai-compat-adapter.js';
+import { defaultAttemptRunner, MIN_ATTEMPT_BUDGET_MS } from '../../services/attempt-runner.js';
 import { defaultConcurrencyLimiter } from '../../services/concurrency-limiter.js';
 import {
   defaultHealthState,
@@ -31,11 +31,6 @@ const UNSUPPORTED_ENDPOINTS = [
   '/v1/threads',
   '/v1/threads/*',
 ];
-
-const MIN_ATTEMPT_BUDGET_MS = 2_000;
-const CONNECT_TIMEOUT_MS = 10_000;
-
-const defaultAdapter = new OpenAICompatAdapter();
 
 export async function v1Routes(fastify: FastifyInstance) {
   // 1. Guard: Check unsupported endpoints and readiness
@@ -256,50 +251,23 @@ export async function v1Routes(fastify: FastifyInstance) {
           }
 
           attemptCount++;
-          const attemptStartTime = Date.now();
-          const maxAttemptTime = validatedReq.stream ? ttftTimeout : 45_000;
-          const attemptTimeout = Math.min(CONNECT_TIMEOUT_MS, maxAttemptTime, remainingTime);
-          const attemptController = new AbortController();
+          const outcome = await defaultAttemptRunner.runAttempt({
+            candidate,
+            request: validatedReq,
+            remainingTimeMs: remainingTime,
+            ttftTimeoutMs: ttftTimeout,
+            requestSignal,
+            stepIndex: attemptCount,
+            role: 'candidate',
+          });
 
-          // Link request abort and timeout
-          const timeoutId = setTimeout(() => {
-            attemptController.abort(new Error('Attempt timeout'));
-          }, attemptTimeout);
-          timeoutId.unref();
+          attempts.push(outcome.record);
 
-          const onAbort = () => {
-            attemptController.abort(requestSignal.reason);
-          };
-          requestSignal.addEventListener('abort', onAbort, { once: true });
-
-          try {
-            const result = await defaultAdapter.chat(validatedReq, candidate.preset, {
-              accountId: candidate.account.id,
-              apiKey: candidate.account.credentials,
-              baseUrl: candidate.preset.baseUrl,
-              signal: attemptController.signal,
-              attemptTimeoutMs: attemptTimeout,
-              stream: Boolean(validatedReq.stream),
-              clientRequestedUsage: Boolean(validatedReq.stream_options?.include_usage),
-              modelId: candidate.modelId,
-            });
-
+          if (outcome.success) {
             // Non-streaming response (§6.14)
-            if (result.type === 'json') {
-              clearTimeout(timeoutId);
-              requestSignal.removeEventListener('abort', onAbort);
-
-              const servingProvider = result.servingProvider;
-              const servingModel = result.servingModel;
-              const attemptLatencyMs = Date.now() - attemptStartTime;
-
-              attempts.push({
-                provider: candidate.provider,
-                model: candidate.modelId,
-                accountId: candidate.account.id,
-                status: 200,
-                latencyMs: attemptLatencyMs,
-              });
+            if (outcome.type === 'json') {
+              const servingProvider = outcome.servingProvider;
+              const servingModel = outcome.servingModel;
 
               // Set standard gateway headers (§6.14)
               reply.header('x-request-id', request.id);
@@ -326,9 +294,6 @@ export async function v1Routes(fastify: FastifyInstance) {
 
               defaultHealthState.recordSuccess(candidate.account.id);
 
-              const rawUsage = result.data['usage'] as
-                { prompt_tokens?: number; completion_tokens?: number } | undefined;
-
               defaultUsageBuffer.push({
                 id: crypto.randomUUID(),
                 ts: new Date(),
@@ -342,36 +307,24 @@ export async function v1Routes(fastify: FastifyInstance) {
                 errorCategory: null,
                 latencyMs: Date.now() - startTime,
                 ttftMs: null,
-                tokensIn: rawUsage?.prompt_tokens ?? null,
-                tokensOut: rawUsage?.completion_tokens ?? null,
+                tokensIn: outcome.tokensIn,
+                tokensOut: outcome.tokensOut,
                 attempts,
                 fallbackCount: attemptCount - 1,
+                comboId: routePlan.type === 'combo' ? routePlan.canonicalName : null,
+                strategy: routePlan.strategy ?? null,
+                upstreamCalls: attempts.length,
               });
 
-              return await reply.status(200).send(result.data);
+              return await reply.status(200).send(outcome.data);
             }
 
-            // Streaming response: obtain iterator and await first chunk BEFORE committing headers!
-            // If preamble overflow, unparseable SSE, or connect error occurs, iterator.next() throws,
-            // which is caught by the candidate fallback attempt loop before sending 200 to client.
-            const iterator = result.bodyStream[Symbol.asyncIterator]();
-            const firstChunk = await iterator.next();
-
-            // Stream commit point reached!
-            clearTimeout(timeoutId);
+            // Streaming response: TTFT already confirmed in AttemptRunner before commit!
             defaultHealthState.recordSuccess(candidate.account.id);
 
-            const servingProvider = result.servingProvider;
-            const servingModel = result.servingModel;
-            const ttftMs = Date.now() - startTime;
-
-            attempts.push({
-              provider: candidate.provider,
-              model: candidate.modelId,
-              accountId: candidate.account.id,
-              status: 200,
-              latencyMs: Date.now() - attemptStartTime,
-            });
+            const servingProvider = outcome.servingProvider;
+            const servingModel = outcome.servingModel;
+            const ttftMs = outcome.ttftMs;
 
             // Structured request log line (§6.14 Task 3.10)
             logger.info(
@@ -404,6 +357,9 @@ export async function v1Routes(fastify: FastifyInstance) {
               tokensOut: null,
               attempts,
               fallbackCount: attemptCount - 1,
+              comboId: routePlan.type === 'combo' ? routePlan.canonicalName : null,
+              strategy: routePlan.strategy ?? null,
+              upstreamCalls: attempts.length,
             });
 
             // Commit SSE response headers on raw Node response and Fastify reply
@@ -430,12 +386,12 @@ export async function v1Routes(fastify: FastifyInstance) {
 
             // Abort upstream if client disconnects
             reply.raw.on('close', () => {
-              attemptController.abort();
+              outcome.attemptController.abort();
             });
 
             // Write first chunk if available
-            if (!firstChunk.done && firstChunk.value) {
-              reply.raw.write(firstChunk.value);
+            if (!outcome.firstChunk.done && outcome.firstChunk.value) {
+              reply.raw.write(outcome.firstChunk.value);
             }
 
             // Send heartbeat comment every 15s during stream gaps (§6.6)
@@ -448,7 +404,7 @@ export async function v1Routes(fastify: FastifyInstance) {
 
             try {
               while (!reply.raw.writableEnded) {
-                const nextItem = await iterator.next();
+                const nextItem = await outcome.iterator.next();
                 if (nextItem.done) break;
                 reply.raw.write(nextItem.value);
               }
@@ -468,82 +424,70 @@ export async function v1Routes(fastify: FastifyInstance) {
               }
             } finally {
               clearInterval(heartbeatTimer);
-              requestSignal.removeEventListener('abort', onAbort);
+              outcome.cleanup();
               if (!reply.raw.writableEnded) {
                 reply.raw.end();
               }
             }
 
             return await reply;
-          } catch (err) {
-            clearTimeout(timeoutId);
-            requestSignal.removeEventListener('abort', onAbort);
+          }
 
-            const classified = defaultAdapter.classifyError(err);
-            lastError = err;
-            lastErrorCategory = classified.category;
-            const attemptLatencyMs = Date.now() - attemptStartTime;
+          // Candidate attempt failed before commit
+          const classified = outcome.classified;
+          lastError = outcome.error;
+          lastErrorCategory = classified.category;
 
-            attempts.push({
-              provider: candidate.provider,
-              model: candidate.modelId,
-              accountId: candidate.account.id,
-              status: classified.statusCode ?? 500,
-              latencyMs: attemptLatencyMs,
-              error: classified.message,
+          // Record cooldown / failure in HealthState (§6.7)
+          if (classified.category === 'rate_limited') {
+            defaultHealthState.recordRateLimit(
+              candidate.account.id,
+              classified.retryAfterSeconds,
+            );
+          } else {
+            defaultHealthState.recordFailure(candidate.account.id, classified.category);
+          }
+
+          // Non-retryable errors (e.g. client error) fail immediately without fallback
+          if (!classified.retryable) {
+            throw new GatewayError({
+              code:
+                classified.category === 'auth_failed'
+                  ? ErrorCode.ALL_CANDIDATES_FAILED
+                  : ErrorCode.INVALID_REQUEST,
+              message: classified.message,
+              status: classified.statusCode ?? 400,
             });
+          }
 
-            // Record cooldown / failure in HealthState (§6.7)
-            if (classified.category === 'rate_limited') {
-              defaultHealthState.recordRateLimit(
-                candidate.account.id,
-                classified.retryAfterSeconds,
-              );
-            } else {
-              defaultHealthState.recordFailure(candidate.account.id, classified.category);
-            }
-
-            // Non-retryable errors (e.g. client error) fail immediately without fallback
-            if (!classified.retryable) {
-              throw new GatewayError({
-                code:
-                  classified.category === 'auth_failed'
-                    ? ErrorCode.ALL_CANDIDATES_FAILED
-                    : ErrorCode.INVALID_REQUEST,
-                message: classified.message,
-                status: classified.statusCode ?? 400,
+          // In-request retry jitter (§6.7): up to 250ms, cumulative capped at 500ms
+          if (classified.category === 'rate_limited' && totalJitterSleepMs < 500) {
+            const remainingBeforeJitter = globalDeadline - Date.now();
+            const maxJitter = Math.min(
+              250,
+              500 - totalJitterSleepMs,
+              Math.max(0, remainingBeforeJitter - MIN_ATTEMPT_BUDGET_MS),
+            );
+            if (maxJitter > 0) {
+              const sleepMs = Math.floor(Math.random() * maxJitter);
+              totalJitterSleepMs += sleepMs;
+              await new Promise((r) => {
+                setTimeout(r, sleepMs);
               });
             }
-
-            // In-request retry jitter (§6.7): up to 250ms, cumulative capped at 500ms
-            if (classified.category === 'rate_limited' && totalJitterSleepMs < 500) {
-              const remainingBeforeJitter = globalDeadline - Date.now();
-              const maxJitter = Math.min(
-                250,
-                500 - totalJitterSleepMs,
-                Math.max(0, remainingBeforeJitter - MIN_ATTEMPT_BUDGET_MS),
-              );
-              if (maxJitter > 0) {
-                const sleepMs = Math.floor(Math.random() * maxJitter);
-                totalJitterSleepMs += sleepMs;
-                await new Promise((r) => {
-                  setTimeout(r, sleepMs);
-                });
-              }
-            }
-
-            // Log fallback attempt
-            logger.warn(
-              {
-                requestId: request.id,
-                candidate: `${candidate.provider}/${candidate.modelId}`,
-                attempt: attemptCount,
-                category: classified.category,
-                reason: classified.message,
-              },
-              'Provider candidate failed before commit, falling back to next candidate',
-            );
           }
+
+          // Log fallback attempt
+          logger.warn(
+            {
+              requestId: request.id,
+              candidate: `${candidate.provider}/${candidate.modelId}`,
+              attempt: attemptCount,
+              category: classified.category,
+              reason: classified.message,
+            },
+            'Provider candidate failed before commit, falling back to next candidate',
+          );
         }
 
         // All candidates failed before commit (§6.7)

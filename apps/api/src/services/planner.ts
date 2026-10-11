@@ -4,33 +4,15 @@ import { GatewayError } from '../middleware/gateway-error.js';
 import { getPreset } from '../providers/presets.js';
 import type { ProviderPreset } from '../providers/types.js';
 import type { ValidatedChatRequest } from '../routes/v1/validation.js';
-import type { ConfigSnapshot, DecryptedAccount } from '../snapshot/manager.js';
+import type { ConfigSnapshot } from '../snapshot/manager.js';
 import type { HealthState } from './health-state.js';
+import {
+  getFallbackOrderingStrategy,
+  getOrderingStrategy,
+} from './ordering/registry.js';
+import type { PlanOptions, RouteCandidate, RoutePlan } from './planner-types.js';
 
-export interface RouteCandidate {
-  provider: string;
-  modelId: string;
-  account: DecryptedAccount;
-  preset: ProviderPreset;
-}
-
-export interface RoutePlan {
-  type: 'combo' | 'direct';
-  canonicalName: string;
-  candidates: RouteCandidate[];
-  policy: {
-    deadlineMs: number;
-    maxAttempts: number;
-    ttftTimeoutMs: number;
-    allowFallback: boolean;
-  };
-}
-
-export interface PlanOptions {
-  now?: number;
-  noRetryHeader?: boolean;
-  keyScope?: KeyScope | null;
-}
+export type { PlanOptions, RouteCandidate, RoutePlan };
 
 /**
  * Checks whether a request contains image URL parts (vision capability required).
@@ -209,18 +191,11 @@ export function planRoute(
         candidates.push({
           provider: cand.provider,
           modelId: cand.modelId,
+          group: cand.group,
+          weight: cand.weight ?? null,
           account,
           preset,
         });
-
-        // If candidates reach maxAttempts, we can stop adding
-        if (candidates.length >= maxAttempts) {
-          break;
-        }
-      }
-
-      if (candidates.length >= maxAttempts) {
-        break;
       }
     }
 
@@ -245,10 +220,23 @@ export function planRoute(
       });
     }
 
+    const strategyName = combo.strategy;
+    const orderingStrategy = getOrderingStrategy(strategyName) ?? getFallbackOrderingStrategy();
+    const orderedCandidates = orderingStrategy.orderCandidates(candidates, {
+      request,
+      snapshot,
+      health,
+      now,
+      clock: options?.clock,
+      rng: options?.rng,
+      strategyConfig: combo.strategyConfig,
+    });
+
     return {
       type: 'combo',
       canonicalName: trimmed,
-      candidates: candidates.slice(0, maxAttempts),
+      strategy: strategyName,
+      candidates: orderedCandidates.slice(0, maxAttempts),
       policy: {
         deadlineMs,
         maxAttempts,

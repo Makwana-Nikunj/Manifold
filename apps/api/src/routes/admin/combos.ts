@@ -30,7 +30,16 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       });
     }
 
-    const { name, description, enabled, policy, candidates } = parseResult.data;
+    const {
+      name,
+      description,
+      enabled,
+      strategy,
+      strategyConfig,
+      budget,
+      policy,
+      candidates,
+    } = parseResult.data;
     const db = getDb();
     const id = parseResult.data.id || crypto.randomUUID();
 
@@ -41,6 +50,10 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
         name,
         description: description ?? null,
         enabled,
+        strategy,
+        strategyConfig: strategyConfig ?? null,
+        budget: budget ?? null,
+        schemaVersion: 1,
         policy,
       },
       candidates,
@@ -83,11 +96,15 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       }
 
       const updateData: Parameters<typeof combosRepo.update>[2] = {};
-      const { name, description, enabled, policy } = parseResult.data;
+      const { name, description, enabled, strategy, strategyConfig, budget, policy } =
+        parseResult.data;
 
       if (name !== undefined) updateData.name = name;
       if (description !== undefined) updateData.description = description;
       if (enabled !== undefined) updateData.enabled = enabled;
+      if (strategy !== undefined) updateData.strategy = strategy;
+      if (strategyConfig !== undefined) updateData.strategyConfig = strategyConfig;
+      if (budget !== undefined) updateData.budget = budget;
       if (policy !== undefined) updateData.policy = policy;
 
       const { combo } = await combosRepo.update(db, id, updateData, {

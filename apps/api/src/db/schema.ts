@@ -1,6 +1,7 @@
 import {
   boolean,
   customType,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -76,7 +77,13 @@ export const models = pgTable(
     modelId: text('model_id').notNull(),
     displayName: text('display_name').notNull(),
     contextLimit: integer('context_limit'),
+    maxOutputTokens: integer('max_output_tokens'),
     capabilities: jsonb('capabilities').$type<ModelCapabilities>().notNull(),
+    priceInputPerMtok: doublePrecision('price_input_per_mtok'),
+    priceOutputPerMtok: doublePrecision('price_output_per_mtok'),
+    priceCurrency: text('price_currency').default('USD').notNull(),
+    priceSource: text('price_source'),
+    priceUpdatedAt: timestamp('price_updated_at', { withTimezone: true }),
     enabled: boolean('enabled').default(true).notNull(),
     source: text('source').default('manual').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -111,6 +118,10 @@ export const combos = pgTable(
     name: text('name').unique().notNull(),
     description: text('description'),
     enabled: boolean('enabled').default(true).notNull(),
+    strategy: text('strategy').default('fallback').notNull(),
+    strategyConfig: jsonb('strategy_config').$type<Record<string, unknown> | null>(),
+    budget: jsonb('budget').$type<Record<string, unknown> | null>(),
+    schemaVersion: integer('schema_version').default(1).notNull(),
     policy: jsonb('policy').$type<ComboPolicy>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -132,14 +143,20 @@ export const comboCandidates = pgTable(
     comboId: text('combo_id')
       .notNull()
       .references(() => combos.id, { onDelete: 'cascade' }),
+    group: text('group').default('main').notNull(),
     position: integer('position').notNull(),
     provider: text('provider').notNull(),
     modelId: text('model_id').notNull(),
+    weight: integer('weight'),
     accountAllowlist: jsonb('account_allowlist').$type<string[] | null>(),
     settings: jsonb('settings').$type<Record<string, unknown> | null>(),
   },
   (table) => [
-    uniqueIndex('combo_candidates_combo_pos_idx').on(table.comboId, table.position),
+    uniqueIndex('combo_candidates_combo_group_pos_idx').on(
+      table.comboId,
+      table.group,
+      table.position,
+    ),
     index('combo_candidates_combo_id_idx').on(table.comboId),
   ],
 );
@@ -173,7 +190,7 @@ export type ApiKey = typeof apiKeys.$inferSelect;
 export type NewApiKey = typeof apiKeys.$inferInsert;
 
 // ---------------------------------------------------------------------------
-// 6. Usage Events
+// 6. Usage Events & Steps
 // ---------------------------------------------------------------------------
 
 export interface AttemptRecord {
@@ -204,15 +221,54 @@ export const usageEvents = pgTable(
     tokensOut: integer('tokens_out'),
     attempts: jsonb('attempts').$type<AttemptRecord[]>().notNull(),
     fallbackCount: integer('fallback_count').default(0).notNull(),
+    comboId: text('combo_id'),
+    strategy: text('strategy'),
+    upstreamCalls: integer('upstream_calls').default(1).notNull(),
+    costAmount: doublePrecision('cost_amount'),
+    costCurrency: text('cost_currency').default('USD').notNull(),
+    costBasis: text('cost_basis'),
+    costCharge: text('cost_charge'),
   },
   (table) => [
     index('usage_events_ts_idx').on(table.ts),
     index('usage_events_key_id_ts_idx').on(table.keyId, table.ts),
+    index('usage_events_combo_id_ts_idx').on(table.comboId, table.ts),
   ],
 );
 
 export type UsageEvent = typeof usageEvents.$inferSelect;
 export type NewUsageEvent = typeof usageEvents.$inferInsert;
+
+export const usageSteps = pgTable(
+  'usage_steps',
+  {
+    id: text('id').primaryKey(),
+    eventId: text('event_id')
+      .notNull()
+      .references(() => usageEvents.id, { onDelete: 'cascade' }),
+    stepIndex: integer('step_index').notNull(),
+    role: text('role').notNull(),
+    provider: text('provider').notNull(),
+    modelId: text('model_id').notNull(),
+    accountId: text('account_id'),
+    status: integer('status').notNull(),
+    errorCategory: text('error_category'),
+    latencyMs: integer('latency_ms').notNull(),
+    ttftMs: integer('ttft_ms'),
+    tokensIn: integer('tokens_in'),
+    tokensOut: integer('tokens_out'),
+    costAmount: doublePrecision('cost_amount'),
+    costBasis: text('cost_basis'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('usage_steps_event_id_idx').on(table.eventId),
+    index('usage_steps_provider_model_idx').on(table.provider, table.modelId),
+  ],
+);
+
+export type UsageStep = typeof usageSteps.$inferSelect;
+export type NewUsageStep = typeof usageSteps.$inferInsert;
 
 // ---------------------------------------------------------------------------
 // 7. Settings (key-value store, includes config_version & environment)

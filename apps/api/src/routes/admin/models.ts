@@ -24,8 +24,20 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
       });
     }
 
-    const { provider, modelId, displayName, contextLimit, capabilities, enabled, source } =
-      parseResult.data;
+    const {
+      provider,
+      modelId,
+      displayName,
+      contextLimit,
+      maxOutputTokens,
+      capabilities,
+      priceInputPerMtok,
+      priceOutputPerMtok,
+      priceCurrency,
+      priceSource,
+      enabled,
+      source,
+    } = parseResult.data;
     const db = getDb();
     const id = parseResult.data.id || `${provider}/${modelId}`;
 
@@ -37,7 +49,13 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
         modelId,
         displayName,
         contextLimit: contextLimit ?? null,
+        maxOutputTokens: maxOutputTokens ?? null,
         capabilities,
+        priceInputPerMtok: priceInputPerMtok ?? null,
+        priceOutputPerMtok: priceOutputPerMtok ?? null,
+        priceCurrency: priceCurrency ?? 'USD',
+        priceSource: priceSource ?? null,
+        priceUpdatedAt: priceInputPerMtok != null || priceOutputPerMtok != null ? new Date() : null,
         enabled,
         source,
       },
@@ -89,11 +107,29 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
       }
 
       const updateData: Parameters<typeof modelsRepo.update>[2] = {};
-      const { displayName, contextLimit, capabilities, enabled } = parseResult.data;
+      const {
+        displayName,
+        contextLimit,
+        maxOutputTokens,
+        capabilities,
+        priceInputPerMtok,
+        priceOutputPerMtok,
+        priceCurrency,
+        priceSource,
+        enabled,
+      } = parseResult.data;
 
       if (displayName !== undefined) updateData.displayName = displayName;
       if (contextLimit !== undefined) updateData.contextLimit = contextLimit;
+      if (maxOutputTokens !== undefined) updateData.maxOutputTokens = maxOutputTokens;
       if (capabilities !== undefined) updateData.capabilities = capabilities;
+      if (priceInputPerMtok !== undefined) updateData.priceInputPerMtok = priceInputPerMtok;
+      if (priceOutputPerMtok !== undefined) updateData.priceOutputPerMtok = priceOutputPerMtok;
+      if (priceCurrency !== undefined && priceCurrency !== null) updateData.priceCurrency = priceCurrency;
+      if (priceSource !== undefined) updateData.priceSource = priceSource;
+      if (priceInputPerMtok !== undefined || priceOutputPerMtok !== undefined) {
+        updateData.priceUpdatedAt = new Date();
+      }
       if (enabled !== undefined) updateData.enabled = enabled;
 
       const { model } = await modelsRepo.update(db, id, updateData, {
