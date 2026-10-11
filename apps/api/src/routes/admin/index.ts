@@ -1,24 +1,30 @@
-/**
- * Admin API routes — /api/admin/*
- *
- * Phase 1: Placeholder. Admin routes will NOT be registered
- * until authentication is implemented in Phase 5.
- *
- * Rule R-10: No admin route ships before the authentication that protects it.
- */
-
 import type { FastifyInstance } from 'fastify';
-import { ErrorCode } from '@manifold/shared';
-import { GatewayError } from '../../middleware/gateway-error.js';
+import { authenticateAdminSession, verifyAdminOrigin } from '../../middleware/admin-auth.js';
+import { adminAuthRoutes } from './auth.js';
+import { adminComboRoutes } from './combos.js';
+import { adminKeyRoutes } from './keys.js';
+import { adminModelRoutes } from './models.js';
+import { adminProviderRoutes } from './providers.js';
+import { adminSettingRoutes } from './settings.js';
+import { adminUsageRoutes } from './usage.js';
 
 export async function adminRoutes(fastify: FastifyInstance) {
-  // Catch-all: admin routes are not available yet
-  fastify.all('/api/admin/*', async (request, _reply) => {
-    throw new GatewayError({
-      code: ErrorCode.UNSUPPORTED_ENDPOINT,
-      message: `Admin API is not yet available. ${request.method} ${request.url}`,
-    });
-  });
+  // 1. Authentication routes (public login, session logout, session me)
+  await fastify.register(adminAuthRoutes);
 
-  await Promise.resolve();
+  // 2. Protected admin API routes (§6.10, §6.12, Rule R-10)
+  // Guaranteed protection: Every route registered in this scope enforces:
+  // - Valid signed admin session cookie
+  // - CSRF Origin header check for state-changing methods (POST, PUT, PATCH, DELETE)
+  await fastify.register(async (protectedAdmin) => {
+    protectedAdmin.addHook('preHandler', authenticateAdminSession);
+    protectedAdmin.addHook('preHandler', verifyAdminOrigin);
+
+    await protectedAdmin.register(adminProviderRoutes);
+    await protectedAdmin.register(adminModelRoutes);
+    await protectedAdmin.register(adminComboRoutes);
+    await protectedAdmin.register(adminKeyRoutes);
+    await protectedAdmin.register(adminUsageRoutes);
+    await protectedAdmin.register(adminSettingRoutes);
+  });
 }

@@ -17,6 +17,8 @@ import { closeDb, initDb } from './db/client.js';
 import { healthTracker, logger } from './observability/index.js';
 import { buildServer } from './server.js';
 import { verifyEnvironment } from './services/environment-guard.js';
+import { defaultUsageBuffer } from './services/usage-buffer.js';
+import { defaultUsageRetentionJob } from './services/usage-retention.js';
 import { setSnapshotManager, SnapshotManager } from './snapshot/index.js';
 
 async function main() {
@@ -107,6 +109,10 @@ async function main() {
 
     try {
       snapshotManager.stopPeriodicRefresh();
+      defaultUsageRetentionJob.stop();
+
+      // Flush remaining buffered usage events before closing database pool (FR-11.3)
+      await defaultUsageBuffer.stop();
 
       // Stop accepting new connections and drain in-flight requests
       await server.close();
@@ -137,7 +143,11 @@ async function main() {
     void shutdown('uncaughtException');
   });
 
-  // Step 7: Start listening
+  // Step 7: Start background usage buffer and retention job
+  defaultUsageBuffer.start();
+  defaultUsageRetentionJob.start();
+
+  // Step 8: Start listening
   try {
     const address = await server.listen({
       port: config.PORT,

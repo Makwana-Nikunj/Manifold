@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   apiKeys,
@@ -9,6 +9,7 @@ import {
   models,
   providerAccounts,
   settings,
+  usageEvents,
   type ApiKey,
   type Combo,
   type ComboCandidate,
@@ -17,11 +18,13 @@ import {
   type NewCombo,
   type NewModel,
   type NewProviderAccount,
+  type NewUsageEvent,
   type ProviderAccount,
+  type UsageEvent,
 } from './schema.js';
 import * as schema from './schema.js';
 
-export type { ApiKey, Combo, ComboCandidate, Model, ProviderAccount };
+export type { ApiKey, Combo, ComboCandidate, Model, NewUsageEvent, ProviderAccount, UsageEvent };
 export type GatewayDb = NodePgDatabase<typeof schema>;
 export type GatewayTx = Parameters<Parameters<GatewayDb['transaction']>[0]>[0];
 
@@ -174,6 +177,32 @@ export const accountsRepo = {
     });
     return { account: result, newVersion };
   },
+
+  async delete(
+    db: GatewayDb,
+    id: string,
+    audit: ConfigAuditAction,
+  ): Promise<{ success: boolean; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const rows = await tx.delete(providerAccounts).where(eq(providerAccounts.id, id)).returning();
+      return rows.length > 0;
+    });
+    return { success: result, newVersion };
+  },
+
+  async updateStatus(
+    db: GatewayDb,
+    id: string,
+    status: string,
+    lastCheckedAt: Date = new Date(),
+  ): Promise<ProviderAccount | null> {
+    const rows = await db
+      .update(providerAccounts)
+      .set({ status, lastCheckedAt, updatedAt: new Date() })
+      .where(eq(providerAccounts.id, id))
+      .returning();
+    return rows[0] ?? null;
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -183,6 +212,11 @@ export const accountsRepo = {
 export const modelsRepo = {
   async getAll(db: GatewayDb | GatewayTx): Promise<Model[]> {
     return await db.select().from(models);
+  },
+
+  async getById(db: GatewayDb | GatewayTx, id: string): Promise<Model | null> {
+    const rows = await db.select().from(models).where(eq(models.id, id));
+    return rows[0] ?? null;
   },
 
   async upsert(
@@ -211,6 +245,35 @@ export const modelsRepo = {
       return row;
     });
     return { model: result, newVersion };
+  },
+
+  async update(
+    db: GatewayDb,
+    id: string,
+    data: Partial<NewModel>,
+    audit: ConfigAuditAction,
+  ): Promise<{ model: Model | null; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const rows = await tx
+        .update(models)
+        .set({ ...data, updatedAt: new Date() })
+        .where(eq(models.id, id))
+        .returning();
+      return rows[0] ?? null;
+    });
+    return { model: result, newVersion };
+  },
+
+  async delete(
+    db: GatewayDb,
+    id: string,
+    audit: ConfigAuditAction,
+  ): Promise<{ success: boolean; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const rows = await tx.delete(models).where(eq(models.id, id)).returning();
+      return rows.length > 0;
+    });
+    return { success: result, newVersion };
   },
 };
 
@@ -245,6 +308,18 @@ export const combosRepo = {
       ...combo,
       candidates: candidatesByCombo.get(combo.id) ?? [],
     }));
+  },
+
+  async getById(db: GatewayDb | GatewayTx, id: string): Promise<ComboWithCandidates | null> {
+    const rows = await db.select().from(combos).where(eq(combos.id, id));
+    const combo = rows[0];
+    if (!combo) return null;
+    const candidates = await db
+      .select()
+      .from(comboCandidates)
+      .where(eq(comboCandidates.comboId, id))
+      .orderBy(comboCandidates.position);
+    return { ...combo, candidates };
   },
 
   async upsertCombo(
@@ -299,6 +374,69 @@ export const combosRepo = {
       };
     });
     return { combo: result, newVersion };
+  },
+
+  async update(
+    db: GatewayDb,
+    id: string,
+    data: Partial<NewCombo>,
+    audit: ConfigAuditAction,
+  ): Promise<{ combo: Combo | null; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const rows = await tx
+        .update(combos)
+        .set({ ...data, updatedAt: new Date() })
+        .where(eq(combos.id, id))
+        .returning();
+      return rows[0] ?? null;
+    });
+    return { combo: result, newVersion };
+  },
+
+  async delete(
+    db: GatewayDb,
+    id: string,
+    audit: ConfigAuditAction,
+  ): Promise<{ success: boolean; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const rows = await tx.delete(combos).where(eq(combos.id, id)).returning();
+      return rows.length > 0;
+    });
+    return { success: result, newVersion };
+  },
+
+  async setCandidates(
+    db: GatewayDb,
+    comboId: string,
+    candidatesData: CandidateInput[],
+    audit: ConfigAuditAction,
+  ): Promise<{ candidates: ComboCandidate[]; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      await tx.delete(comboCandidates).where(eq(comboCandidates.comboId, comboId));
+
+      const insertedCandidates: ComboCandidate[] = [];
+      for (const [index, cand] of candidatesData.entries()) {
+        const rows = await tx
+          .insert(comboCandidates)
+          .values({
+            id: crypto.randomUUID(),
+            comboId,
+            position: index,
+            provider: cand.provider,
+            modelId: cand.modelId,
+            accountAllowlist: cand.accountAllowlist ?? null,
+            settings: cand.settings ?? null,
+          })
+          .returning();
+        const row = rows[0];
+        if (row) {
+          insertedCandidates.push(row);
+        }
+      }
+
+      return insertedCandidates;
+    });
+    return { candidates: result, newVersion };
   },
 };
 
@@ -383,7 +521,194 @@ export const keysRepo = {
     return { oldKey: result.oldKey, newKey: result.newKey, newVersion };
   },
 
+  async delete(
+    db: GatewayDb,
+    id: string,
+    audit: ConfigAuditAction,
+  ): Promise<{ success: boolean; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const rows = await tx.delete(apiKeys).where(eq(apiKeys.id, id)).returning();
+      return rows.length > 0;
+    });
+    return { success: result, newVersion };
+  },
+
   async touchLastUsed(db: GatewayDb, id: string): Promise<void> {
     await db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, id));
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Usage Events Repository
+// ---------------------------------------------------------------------------
+
+export interface UsageQueryParams {
+  limit?: number;
+  cursor?: string; // base64 URL JSON { ts: string, id: string }
+  keyId?: string;
+  provider?: string;
+  status?: number;
+  errorCategory?: string;
+}
+
+export interface UsageSummary {
+  totalRequests: number;
+  successfulRequests: number;
+  errorRequests: number;
+  errorRate: number;
+  totalTokensIn: number;
+  totalTokensOut: number;
+  p50LatencyMs: number;
+  p90LatencyMs: number;
+  p95LatencyMs: number;
+}
+
+export const usageRepo = {
+  async insertBatch(db: GatewayDb, events: NewUsageEvent[]): Promise<void> {
+    if (events.length === 0) return;
+    await db.insert(usageEvents).values(events);
+  },
+
+  async queryEvents(
+    db: GatewayDb,
+    params: UsageQueryParams = {},
+  ): Promise<{ items: UsageEvent[]; nextCursor?: string }> {
+    const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
+    const conditions = [];
+
+    if (params.keyId) {
+      conditions.push(eq(usageEvents.keyId, params.keyId));
+    }
+    if (params.provider) {
+      conditions.push(eq(usageEvents.selectedProvider, params.provider));
+    }
+    if (params.status !== undefined) {
+      conditions.push(eq(usageEvents.status, params.status));
+    }
+    if (params.errorCategory) {
+      conditions.push(eq(usageEvents.errorCategory, params.errorCategory));
+    }
+
+    if (params.cursor) {
+      try {
+        const decoded = JSON.parse(Buffer.from(params.cursor, 'base64url').toString('utf8')) as {
+          ts?: string;
+          id?: string;
+        };
+        if (decoded.ts && decoded.id) {
+          const cursorTs = new Date(decoded.ts);
+          const cursorId = decoded.id;
+          conditions.push(
+            or(
+              lt(usageEvents.ts, cursorTs),
+              and(eq(usageEvents.ts, cursorTs), lt(usageEvents.id, cursorId)),
+            ),
+          );
+        }
+      } catch {
+        // Invalid cursor format ignored
+      }
+    }
+
+    const rows = await db
+      .select()
+      .from(usageEvents)
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(desc(usageEvents.ts), desc(usageEvents.id))
+      .limit(limit + 1);
+
+    const hasMore = rows.length > limit;
+    const items = hasMore ? rows.slice(0, limit) : rows;
+
+    let nextCursor: string | undefined;
+    if (hasMore && items.length > 0) {
+      const last = items[items.length - 1];
+      if (last) {
+        nextCursor = Buffer.from(
+          JSON.stringify({ ts: last.ts.toISOString(), id: last.id }),
+        ).toString('base64url');
+      }
+    }
+
+    return { items, nextCursor };
+  },
+
+  async querySummary(db: GatewayDb): Promise<UsageSummary> {
+    const res = await db.execute<{
+      total: string;
+      success_count: string;
+      error_count: string;
+      tokens_in: string;
+      tokens_out: string;
+      p50: string | null;
+      p90: string | null;
+      p95: string | null;
+    }>(sql`
+      SELECT
+        COUNT(*)::text as total,
+        COUNT(*) FILTER (WHERE status >= 200 AND status < 300)::text as success_count,
+        COUNT(*) FILTER (WHERE status >= 400)::text as error_count,
+        COALESCE(SUM(tokens_in), 0)::text as tokens_in,
+        COALESCE(SUM(tokens_out), 0)::text as tokens_out,
+        PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY latency_ms)::text as p50,
+        PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY latency_ms)::text as p90,
+        PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms)::text as p95
+      FROM usage_events
+    `);
+
+    const row = res.rows[0];
+    const total = Number(row?.total ?? 0);
+    const successCount = Number(row?.success_count ?? 0);
+    const errorCount = Number(row?.error_count ?? 0);
+    const errorRate = total > 0 ? errorCount / total : 0;
+
+    return {
+      totalRequests: total,
+      successfulRequests: successCount,
+      errorRequests: errorCount,
+      errorRate: Math.round(errorRate * 10000) / 10000,
+      totalTokensIn: Number(row?.tokens_in ?? 0),
+      totalTokensOut: Number(row?.tokens_out ?? 0),
+      p50LatencyMs: Math.round(Number(row?.p50 ?? 0)),
+      p90LatencyMs: Math.round(Number(row?.p90 ?? 0)),
+      p95LatencyMs: Math.round(Number(row?.p95 ?? 0)),
+    };
+  },
+
+  async deleteOlderThan(db: GatewayDb, cutoffDate: Date, batchSize = 5000): Promise<number> {
+    const result = await db.execute(sql`
+      DELETE FROM usage_events
+      WHERE id IN (
+        SELECT id FROM usage_events
+        WHERE ts < ${cutoffDate}
+        LIMIT ${batchSize}
+      )
+    `);
+    return result.rowCount ?? 0;
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Audit Log Repository
+// ---------------------------------------------------------------------------
+
+export const auditRepo = {
+  async log(
+    db: GatewayDb | GatewayTx,
+    action: string,
+    actor: string,
+    targetType: string,
+    targetId?: string,
+    details?: Record<string, unknown>,
+  ): Promise<void> {
+    await db.insert(auditLog).values({
+      id: crypto.randomUUID(),
+      ts: new Date(),
+      action,
+      actor,
+      targetType,
+      targetId: targetId ?? null,
+      details: details ?? null,
+    });
   },
 };

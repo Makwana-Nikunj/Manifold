@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { KeyScope } from '@manifold/shared';
 import { ErrorCode } from '@manifold/shared';
@@ -12,6 +13,7 @@ import {
   isModelAllowedByKeyScope,
   resolveModelRoute,
 } from '../../services/router.js';
+import { defaultUsageBuffer } from '../../services/usage-buffer.js';
 import { getSnapshotManager } from '../../snapshot/index.js';
 import { validateChatCompletionRequest } from './validation.js';
 
@@ -231,6 +233,14 @@ export async function v1Routes(fastify: FastifyInstance) {
         let lastError: unknown = null;
         let lastErrorCategory = 'unknown';
         let totalJitterSleepMs = 0;
+        const attempts: Array<{
+          provider: string;
+          model: string;
+          accountId?: string;
+          status: number;
+          latencyMs: number;
+          error?: string;
+        }> = [];
 
         for (const candidate of candidates) {
           const now = Date.now();
@@ -245,6 +255,7 @@ export async function v1Routes(fastify: FastifyInstance) {
           }
 
           attemptCount++;
+          const attemptStartTime = Date.now();
           const maxAttemptTime = validatedReq.stream ? ttftTimeout : 45_000;
           const attemptTimeout = Math.min(CONNECT_TIMEOUT_MS, maxAttemptTime, remainingTime);
           const attemptController = new AbortController();
@@ -279,6 +290,15 @@ export async function v1Routes(fastify: FastifyInstance) {
 
               const servingProvider = result.servingProvider;
               const servingModel = result.servingModel;
+              const attemptLatencyMs = Date.now() - attemptStartTime;
+
+              attempts.push({
+                provider: candidate.provider,
+                model: candidate.modelId,
+                accountId: candidate.account.id,
+                status: 200,
+                latencyMs: attemptLatencyMs,
+              });
 
               // Set standard gateway headers (§6.14)
               reply.header('x-request-id', request.id);
@@ -305,6 +325,28 @@ export async function v1Routes(fastify: FastifyInstance) {
 
               defaultHealthState.recordSuccess(candidate.account.id);
 
+              const rawUsage = result.data['usage'] as
+                { prompt_tokens?: number; completion_tokens?: number } | undefined;
+
+              defaultUsageBuffer.push({
+                id: crypto.randomUUID(),
+                ts: new Date(),
+                requestId: request.id,
+                keyId: request.gatewayKey?.id ?? null,
+                requested: validatedReq.model,
+                selectedProvider: servingProvider,
+                selectedModel: servingModel,
+                accountId: candidate.account.id,
+                status: 200,
+                errorCategory: null,
+                latencyMs: Date.now() - startTime,
+                ttftMs: null,
+                tokensIn: rawUsage?.prompt_tokens ?? null,
+                tokensOut: rawUsage?.completion_tokens ?? null,
+                attempts,
+                fallbackCount: attemptCount - 1,
+              });
+
               return await reply.status(200).send(result.data);
             }
 
@@ -320,6 +362,15 @@ export async function v1Routes(fastify: FastifyInstance) {
 
             const servingProvider = result.servingProvider;
             const servingModel = result.servingModel;
+            const ttftMs = Date.now() - startTime;
+
+            attempts.push({
+              provider: candidate.provider,
+              model: candidate.modelId,
+              accountId: candidate.account.id,
+              status: 200,
+              latencyMs: Date.now() - attemptStartTime,
+            });
 
             // Structured request log line (§6.14 Task 3.10)
             logger.info(
@@ -334,6 +385,25 @@ export async function v1Routes(fastify: FastifyInstance) {
               },
               'Inference completion stream committed successfully',
             );
+
+            defaultUsageBuffer.push({
+              id: crypto.randomUUID(),
+              ts: new Date(),
+              requestId: request.id,
+              keyId: request.gatewayKey?.id ?? null,
+              requested: validatedReq.model,
+              selectedProvider: servingProvider,
+              selectedModel: servingModel,
+              accountId: candidate.account.id,
+              status: 200,
+              errorCategory: null,
+              latencyMs: Date.now() - startTime,
+              ttftMs,
+              tokensIn: null,
+              tokensOut: null,
+              attempts,
+              fallbackCount: attemptCount - 1,
+            });
 
             // Commit SSE response headers on raw Node response and Fastify reply
             reply.raw.statusCode = 200;
@@ -411,6 +481,16 @@ export async function v1Routes(fastify: FastifyInstance) {
             const classified = defaultAdapter.classifyError(err);
             lastError = err;
             lastErrorCategory = classified.category;
+            const attemptLatencyMs = Date.now() - attemptStartTime;
+
+            attempts.push({
+              provider: candidate.provider,
+              model: candidate.modelId,
+              accountId: candidate.account.id,
+              status: classified.statusCode ?? 500,
+              latencyMs: attemptLatencyMs,
+              error: classified.message,
+            });
 
             // Record cooldown / failure in HealthState (§6.7)
             if (classified.category === 'rate_limited') {
@@ -466,6 +546,25 @@ export async function v1Routes(fastify: FastifyInstance) {
         }
 
         // All candidates failed before commit (§6.7)
+        defaultUsageBuffer.push({
+          id: crypto.randomUUID(),
+          ts: new Date(),
+          requestId: request.id,
+          keyId: request.gatewayKey?.id ?? null,
+          requested: validatedReq.model,
+          selectedProvider: candidates[0]?.provider ?? 'unknown',
+          selectedModel: candidates[0]?.modelId ?? validatedReq.model,
+          accountId: candidates[0]?.account.id ?? null,
+          status: lastErrorCategory === 'rate_limited' ? 429 : 502,
+          errorCategory: lastErrorCategory,
+          latencyMs: Date.now() - startTime,
+          ttftMs: null,
+          tokensIn: null,
+          tokensOut: null,
+          attempts,
+          fallbackCount: attemptCount > 0 ? attemptCount - 1 : 0,
+        });
+
         if (lastErrorCategory === 'rate_limited') {
           const retryAfterSec = defaultHealthState.getSoonestCooldownExpirySeconds(
             candidates.map((c) => c.account.id),

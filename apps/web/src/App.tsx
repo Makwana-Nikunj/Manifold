@@ -1,96 +1,121 @@
-import { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { api } from './api.js';
+import { Navbar, StaleBanner, type TabKey } from './components/Navbar.js';
+import { LoadingSpinner } from './components/StateViews.js';
+import { CombosPage } from './pages/CombosPage.js';
+import { KeysPage } from './pages/KeysPage.js';
+import { LoginPage } from './pages/LoginPage.js';
+import { ModelsPage } from './pages/ModelsPage.js';
+import { OverviewPage } from './pages/OverviewPage.js';
+import { ProvidersPage } from './pages/ProvidersPage.js';
+import { SettingsPage } from './pages/SettingsPage.js';
+import { UsagePage } from './pages/UsagePage.js';
+import type { HealthStatus } from './types.js';
 
-interface HealthStatus {
-  status: string;
-  reason?: string;
-  snapshot_age_ms?: number;
-  config_stale?: boolean;
-}
+export function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const [healthReady, setHealthReady] = useState<HealthStatus | null>(null);
+  const [environment, setEnvironment] = useState<string>('dev');
 
-function App() {
-  const [liveStatus, setLiveStatus] = useState<string>('checking...');
-  const [readyStatus, setReadyStatus] = useState<HealthStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    async function checkHealth() {
-      try {
-        const liveRes = await fetch('/health/live');
-        const liveData = (await liveRes.json()) as { status: string };
-        setLiveStatus(liveData.status);
-
-        const readyRes = await fetch('/health/ready');
-        const readyData = (await readyRes.json()) as HealthStatus;
-        setReadyStatus(readyData);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to connect');
-      }
+  // Verify admin session on mount
+  const checkAuth = useCallback(async () => {
+    try {
+      const res = await api.me();
+      setIsAuthenticated(res.authenticated);
+    } catch {
+      setIsAuthenticated(false);
     }
-    void checkHealth();
   }, []);
 
-  return (
-    <div className="app">
-      <div className="container">
-        <div className="logo-section">
-          <div className="logo-icon">
-            <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
-              <rect width="48" height="48" rx="12" fill="url(#grad)" />
-              <path d="M14 24L20 18L26 24L20 30Z" fill="white" opacity="0.9" />
-              <path d="M22 24L28 18L34 24L28 30Z" fill="white" opacity="0.7" />
-              <defs>
-                <linearGradient id="grad" x1="0" y1="0" x2="48" y2="48">
-                  <stop stopColor="#6366f1" />
-                  <stop offset="1" stopColor="#8b5cf6" />
-                </linearGradient>
-              </defs>
-            </svg>
-          </div>
-          <h1>Manifold</h1>
-          <p className="subtitle">Personal AI Gateway</p>
-        </div>
+  // Poll health readiness for the stale banner (FR-9.4)
+  const checkHealth = useCallback(async () => {
+    try {
+      const ready = await api.getHealthReady();
+      setHealthReady(ready);
+    } catch {
+      setHealthReady({ status: 'not_ready', config_stale: true });
+    }
+  }, []);
 
-        <div className="status-cards">
-          <div className={`status-card ${liveStatus === 'ok' ? 'healthy' : 'unhealthy'}`}>
-            <div className="status-indicator" />
-            <div>
-              <span className="status-label">Liveness</span>
-              <span className="status-value">{liveStatus}</span>
-            </div>
-          </div>
+  const fetchEnvironment = useCallback(async () => {
+    try {
+      const settings = await api.getSettings();
+      setEnvironment(settings.environment);
+    } catch {
+      // Fallback
+    }
+  }, []);
 
-          <div className={`status-card ${readyStatus?.status === 'ok' ? 'healthy' : 'unhealthy'}`}>
-            <div className="status-indicator" />
-            <div>
-              <span className="status-label">Readiness</span>
-              <span className="status-value">
-                {readyStatus ? readyStatus.status : 'checking...'}
-              </span>
-              {readyStatus?.reason && <span className="status-reason">{readyStatus.reason}</span>}
-            </div>
-          </div>
-        </div>
+  useEffect(() => {
+    void checkAuth();
+    void checkHealth();
+  }, [checkAuth, checkHealth]);
 
-        {error && (
-          <div className="error-banner">
-            <span>⚠️</span> {error}
-          </div>
-        )}
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    void fetchEnvironment();
 
-        <div className="info-section">
-          <p>
-            This gateway is running but the admin dashboard is not yet available.
-            <br />
-            It will be built in <strong>Phase 5</strong>.
-          </p>
-          <div className="endpoints">
-            <code>GET /health/live</code>
-            <code>GET /health/ready</code>
-            <code>GET /v1/models</code>
-            <code>POST /v1/chat/completions</code>
-          </div>
-        </div>
+    // Poll health status every 30s or on window focus
+    const interval = setInterval(checkHealth, 30_000);
+    const onFocus = () => void checkHealth();
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isAuthenticated, checkHealth, fetchEnvironment]);
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Ignore logout errors
+    } finally {
+      setIsAuthenticated(false);
+    }
+  };
+
+  // 1. Initial auth check loading state
+  if (isAuthenticated === null) {
+    return (
+      <div className="app-loading-screen">
+        <LoadingSpinner text="Connecting to Manifold Gateway..." />
       </div>
+    );
+  }
+
+  // 2. Unauthenticated: render Login Page
+  if (!isAuthenticated) {
+    return (
+      <div className="app-login-screen">
+        <LoginPage onLoginSuccess={() => setIsAuthenticated(true)} />
+      </div>
+    );
+  }
+
+  // 3. Authenticated: render full Dashboard
+  return (
+    <div className="dashboard-layout">
+      <Navbar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onLogout={handleLogout}
+        environment={environment}
+      />
+
+      <StaleBanner configStale={healthReady?.config_stale} isReady={healthReady?.status === 'ok'} />
+
+      <main className="main-content">
+        {activeTab === 'overview' && <OverviewPage onNavigate={setActiveTab} />}
+        {activeTab === 'providers' && <ProvidersPage />}
+        {activeTab === 'models' && <ModelsPage />}
+        {activeTab === 'combos' && <CombosPage />}
+        {activeTab === 'keys' && <KeysPage />}
+        {activeTab === 'usage' && <UsagePage />}
+        {activeTab === 'settings' && <SettingsPage />}
+      </main>
     </div>
   );
 }

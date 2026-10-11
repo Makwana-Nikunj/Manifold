@@ -38,9 +38,21 @@ export async function buildServer() {
   // Request ID (must be first)
   await server.register(requestIdPlugin);
 
-  // Security headers (CSP will be tightened in Phase 5 for the dashboard)
+  // Security headers: strict CSP for the dashboard (§6.12, Task 5.10)
   await server.register(fastifyHelmet, {
-    contentSecurityPolicy: config.NODE_ENV === 'production' ? undefined : false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+        imgSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'"],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+      },
+    },
     crossOriginEmbedderPolicy: false,
   });
 
@@ -100,7 +112,6 @@ export async function buildServer() {
       root: staticPath,
       prefix: '/',
       wildcard: false,
-      decorateReply: false,
     });
   }
 

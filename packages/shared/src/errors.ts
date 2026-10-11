@@ -16,13 +16,17 @@ export const ErrorCode = {
   INVALID_API_KEY: 'invalid_api_key',
   KEY_REVOKED: 'key_revoked',
   KEY_EXPIRED: 'key_expired',
+  UNAUTHORIZED: 'unauthorized',
+  INVALID_ADMIN_CREDENTIALS: 'invalid_admin_credentials',
 
   // 403
   FORBIDDEN_MODEL: 'forbidden_model',
+  FORBIDDEN: 'forbidden',
 
   // 404
   MODEL_NOT_FOUND: 'model_not_found',
   UNSUPPORTED_ENDPOINT: 'unsupported_endpoint',
+  NOT_FOUND: 'not_found',
 
   // 413
   REQUEST_TOO_LARGE: 'request_too_large',
@@ -59,9 +63,13 @@ export const ErrorCodeToStatus: Record<ErrorCode, number> = {
   [ErrorCode.INVALID_API_KEY]: 401,
   [ErrorCode.KEY_REVOKED]: 401,
   [ErrorCode.KEY_EXPIRED]: 401,
+  [ErrorCode.UNAUTHORIZED]: 401,
+  [ErrorCode.INVALID_ADMIN_CREDENTIALS]: 401,
   [ErrorCode.FORBIDDEN_MODEL]: 403,
+  [ErrorCode.FORBIDDEN]: 403,
   [ErrorCode.MODEL_NOT_FOUND]: 404,
   [ErrorCode.UNSUPPORTED_ENDPOINT]: 404,
+  [ErrorCode.NOT_FOUND]: 404,
   [ErrorCode.REQUEST_TOO_LARGE]: 413,
   [ErrorCode.RATE_LIMITED]: 429,
   [ErrorCode.OVERLOADED]: 429,

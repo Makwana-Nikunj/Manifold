@@ -197,3 +197,121 @@ export const ChatToolSchema = z.object({
 });
 
 export type ChatTool = z.infer<typeof ChatToolSchema>;
+
+// ---------------------------------------------------------------------------
+// Admin API Schemas (§6.12)
+// ---------------------------------------------------------------------------
+
+// Providers
+export const CreateProviderAccountSchema = z.object({
+  id: z.string().optional(),
+  provider: z.string().min(1, 'Provider preset is required'),
+  label: z.string().min(1, 'Label is required'),
+  apiKey: z.string().min(1, 'API key / secret is required'),
+  priority: z.number().int().default(0),
+  enabled: z.boolean().default(true),
+});
+export type CreateProviderAccountInput = z.infer<typeof CreateProviderAccountSchema>;
+
+export const UpdateProviderAccountSchema = z.object({
+  label: z.string().min(1).optional(),
+  apiKey: z.string().min(1).optional(),
+  priority: z.number().int().optional(),
+  enabled: z.boolean().optional(),
+  status: z.string().optional(),
+});
+export type UpdateProviderAccountInput = z.infer<typeof UpdateProviderAccountSchema>;
+
+// Models
+export const CreateModelSchema = z.object({
+  id: z.string().optional(),
+  provider: z.string().min(1, 'Provider is required'),
+  modelId: z.string().min(1, 'Model ID is required'),
+  displayName: z.string().min(1, 'Display name is required'),
+  contextLimit: z.number().int().positive().nullable().optional(),
+  capabilities: ModelCapabilitiesSchema,
+  enabled: z.boolean().default(true),
+  source: z.string().default('manual'),
+});
+export type CreateModelInput = z.infer<typeof CreateModelSchema>;
+
+export const UpdateModelSchema = z.object({
+  displayName: z.string().min(1).optional(),
+  contextLimit: z.number().int().positive().nullable().optional(),
+  capabilities: ModelCapabilitiesSchema.optional(),
+  enabled: z.boolean().optional(),
+});
+export type UpdateModelInput = z.infer<typeof UpdateModelSchema>;
+
+// Combos
+export const ComboPolicySchema = z.object({
+  maxAttempts: z.number().int().min(1).max(10).default(3),
+  deadlineMs: z.number().int().min(1000).max(300000).default(60000),
+  ttftTimeoutMs: z.number().int().min(500).max(60000).default(15000),
+  allowFallback: z.boolean().default(true),
+  requiredCapabilities: z.array(z.string()).default([]),
+  allowUnknownCapabilities: z.boolean().default(true),
+});
+export type ComboPolicyInput = z.infer<typeof ComboPolicySchema>;
+
+export const ComboCandidateInputSchema = z.object({
+  provider: z.string().min(1, 'Candidate provider is required'),
+  modelId: z.string().min(1, 'Candidate modelId is required'),
+  accountAllowlist: z.array(z.string()).nullable().optional(),
+  settings: z.record(z.unknown()).nullable().optional(),
+});
+export type ComboCandidateInput = z.infer<typeof ComboCandidateInputSchema>;
+
+export const CreateComboSchema = z.object({
+  id: z.string().optional(),
+  name: z
+    .string()
+    .min(1, 'Name is required')
+    .regex(/^[a-zA-Z0-9_-]+$/, 'Name must be alphanumeric with dashes or underscores'),
+  description: z.string().nullable().optional(),
+  enabled: z.boolean().default(true),
+  policy: ComboPolicySchema,
+  candidates: z.array(ComboCandidateInputSchema).min(1, 'At least one candidate is required'),
+});
+export type CreateComboInput = z.infer<typeof CreateComboSchema>;
+
+export const UpdateComboSchema = z.object({
+  name: z
+    .string()
+    .min(1)
+    .regex(/^[a-zA-Z0-9_-]+$/)
+    .optional(),
+  description: z.string().nullable().optional(),
+  enabled: z.boolean().optional(),
+  policy: ComboPolicySchema.optional(),
+});
+export type UpdateComboInput = z.infer<typeof UpdateComboSchema>;
+
+export const SetComboCandidatesSchema = z.object({
+  candidates: z.array(ComboCandidateInputSchema).min(1, 'At least one candidate is required'),
+});
+export type SetComboCandidatesInput = z.infer<typeof SetComboCandidatesSchema>;
+
+// Gateway Keys
+export const CreateKeySchema = z.object({
+  label: z.string().min(1, 'Key label is required'),
+  scope: KeyScopeSchema.nullable().optional(),
+  expiresAt: z.coerce.date().nullable().optional(),
+});
+export type CreateKeyInput = z.infer<typeof CreateKeySchema>;
+
+export const RotateKeySchema = z.object({
+  gracePeriodSeconds: z.number().int().min(0).max(2592000).default(0),
+});
+export type RotateKeyInput = z.infer<typeof RotateKeySchema>;
+
+// Usage Queries
+export const UsageQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  cursor: z.string().optional(), // encoded (ts,id)
+  keyId: z.string().optional(),
+  provider: z.string().optional(),
+  status: z.coerce.number().int().optional(),
+  errorCategory: z.string().optional(),
+});
+export type UsageQueryInput = z.infer<typeof UsageQuerySchema>;

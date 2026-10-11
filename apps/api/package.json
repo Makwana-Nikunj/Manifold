@@ -20,6 +20,7 @@
     "@fastify/rate-limit": "^10.2.0",
     "@fastify/static": "^10.1.6",
     "@manifold/shared": "*",
+    "argon2": "^0.45.1",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.3.3",
     "pg": "^8.23.1",
