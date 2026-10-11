@@ -11,6 +11,7 @@ import {
   type GatewayDb,
   type Model,
 } from '../db/repositories.js';
+import { healthTracker } from '../observability/index.js';
 
 export interface DecryptedAccount {
   id: string;
@@ -163,8 +164,10 @@ export class SnapshotManager {
 
       // Atomic swap
       this.currentSnapshot = nextSnapshot;
+      healthTracker.markDbSuccess();
       return nextSnapshot;
     } catch (err) {
+      healthTracker.markSnapshotStale();
       if (this.currentSnapshot) {
         // Fall back to last-known-good snapshot and mark as stale
         this.currentSnapshot.stale = true;
