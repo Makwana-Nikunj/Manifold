@@ -33,6 +33,9 @@
     "cycle-check": "madge --circular --extensions ts apps/api/src/",
     "clean": "rimraf apps/*/dist packages/*/dist"
   },
+  "dependencies": {
+    "typescript": "^5.8.2"
+  },
   "devDependencies": {
     "@eslint/js": "^9.25.1",
     "@types/node": "^22.13.10",
@@ -41,7 +44,6 @@
     "madge": "^8.0.0",
     "prettier": "^3.5.3",
     "rimraf": "^6.0.1",
-    "typescript": "^5.8.2",
     "typescript-eslint": "^8.31.0",
     "vitest": "^5.0.3"
   }
