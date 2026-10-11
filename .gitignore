@@ -4,6 +4,12 @@ node_modules/
 # Build output
 dist/
 *.tsbuildinfo
+*.d.ts.map
+*.js.map
+**/test/*.js
+**/test/*.d.ts
+**/*.config.js
+**/*.config.d.ts
 
 # Environment files (NEVER commit real secrets)
 .env
