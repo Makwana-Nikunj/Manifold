@@ -1,0 +1,44 @@
+{
+  "name": "manifold",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal AI Gateway — OpenAI-compatible API in front of multiple AI providers",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "tools/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w packages/shared && npm run build -w apps/web && npm run build -w apps/api",
+    "dev": "npm run dev -w apps/api",
+    "dev:api": "npm run dev -w apps/api",
+    "dev:web": "npm run dev -w apps/web",
+    "migrate": "npm run migrate -w apps/api",
+    "bootstrap": "npm run bootstrap -w apps/api",
+    "seed:dev": "npm run seed:dev -w apps/api",
+    "lint": "eslint . --ext .ts,.tsx",
+    "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,json,md}\"",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "cycle-check": "madge --circular --extensions ts apps/api/src/",
+    "clean": "rimraf apps/*/dist packages/*/dist"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.25.1",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.25.1",
+    "globals": "^16.0.0",
+    "madge": "^8.0.0",
+    "prettier": "^3.5.3",
+    "rimraf": "^6.0.1",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.31.0",
+    "vitest": "^5.0.3"
+  }
+}

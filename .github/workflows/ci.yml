@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    name: Lint, Typecheck, Test, Build, Security
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Cycle check (madge)
+        run: npm run cycle-check
+
+      - name: Lint (ESLint)
+        run: npm run lint
+
+      - name: Typecheck (tsc -b)
+        run: npm run typecheck
+
+      - name: Unit & Integration tests (Vitest)
+        run: npm run test
+
+      - name: Build all packages & apps
+        run: npm run build
+
+      - name: Check formatting (Prettier)
+        run: npm run format:check
+
+      - name: Dependency audit (production)
+        run: npm audit --audit-level=high --omit=dev
+
+      - name: Secret scanning (TruffleHog)
+        uses: trufflesecurity/trufflehog@main
+        with:
+          extra_args: --only-verified

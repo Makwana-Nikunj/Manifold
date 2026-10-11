@@ -1,0 +1,7 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.d.ts
+personal_ai_gateway_master_plan.md
+apps/api/drizzle/
