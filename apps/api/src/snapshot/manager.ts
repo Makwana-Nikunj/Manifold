@@ -37,6 +37,7 @@ export interface ConfigSnapshot {
   combos: Map<string, ComboWithCandidates>;
   apiKeys: Map<string, ApiKey>;
   settings: Record<string, unknown>;
+  enableNewStrategies?: boolean;
 }
 
 export class SnapshotManager {
@@ -160,6 +161,7 @@ export class SnapshotManager {
         combos,
         apiKeys,
         settings: rawSettings,
+        enableNewStrategies: this.config.ENABLE_NEW_STRATEGIES,
       };
 
       // Atomic swap

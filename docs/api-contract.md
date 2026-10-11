@@ -151,7 +151,14 @@ Every completion response includes:
 - `x-gateway-provider`: Selected provider preset ID
 - `x-gateway-model`: Canonical model name served
 - `x-gateway-attempts`: Number of provider attempts made
+- `x-gateway-combo`: Virtual model name (when request targeted `combo/<name>`)
+- `x-gateway-steps`: Total upstream calls made
 - `x-gateway-ignored-fields`: Comma-separated list of ignored fields (e.g. `user, metadata`) if present in the client request
+
+### 4.4 Request Headers for Routing
+
+- `x-gateway-task`: Optional string task hint (e.g. `coding`, `summarize`, `chat`) evaluated by `smart` routing strategy rules against the combo's `allowed_tasks`.
+- `x-gateway-no-retry`: If set to `1`, disables candidate fallback attempts (forces maxAttempts = 1).
 
 ---
 
@@ -170,3 +177,21 @@ All gateway errors follow the OpenAI error format with HTTP status code and requ
   "request_id": "req_..."
 }
 ```
+
+---
+
+## 6. Virtual Models (Combos) & Tier 1 Ordering Strategies
+
+Virtual models are requested via `model: combo/<name>`. They resolve to candidate targets and execute transparently with 100% OpenAI-compatible responses through `/v1/chat/completions`.
+
+### Tier 1 Strategies
+1. **`fallback` / `priority`**: Sequential fallback ordered by candidate position and account priority.
+2. **`round_robin`**: Smooth rotation advancing per request across currently eligible candidates.
+3. **`weighted`**: Smooth Weighted Round-Robin (SWRR) based on candidate integer weights (1–1000).
+4. **`least_in_flight`**: Routes to the account with the lowest active concurrent in-flight requests.
+5. **`p2c`**: Power of Two Choices — samples two candidates and routes to the one with lower active in-flight count.
+6. **`last_known_good`**: Routes to the last successful target while eligible, with configurable TTL decay.
+7. **`context_optimized`**: Best-fit ordering matching input token estimates to the smallest accommodating `context_limit`.
+8. **`cost_optimized`**: Orders ascending by known expected cost; models with unknown pricing placed last or excluded.
+9. **`smart`**: Pure first-match rules engine over capabilities, input token estimates, and declared `x-gateway-task` hints.
+

@@ -4,6 +4,18 @@ import { Modal } from '../components/Modal.js';
 import { EmptyState, ErrorState, LoadingSpinner } from '../components/StateViews.js';
 import type { Combo, GatewayModel, ProviderPreset } from '../types.js';
 
+const TIER1_STRATEGIES = [
+  { id: 'fallback', label: 'Fallback Chain (Priority Order)' },
+  { id: 'round_robin', label: 'Round-Robin (Per-Combo Rotation)' },
+  { id: 'weighted', label: 'Weighted (Smooth Round-Robin)' },
+  { id: 'least_in_flight', label: 'Least In-Flight (Lowest Active Load)' },
+  { id: 'p2c', label: 'Power of Two Choices (P2C Low-Latency)' },
+  { id: 'last_known_good', label: 'Last-Known-Good (Stickiness with TTL)' },
+  { id: 'context_optimized', label: 'Context-Optimized (Best-Fit Window)' },
+  { id: 'cost_optimized', label: 'Cost-Optimized (Cheapest Eligible)' },
+  { id: 'smart', label: 'Smart Rules Engine (Task & Size Match)' },
+];
+
 export function CombosPage() {
   const [combos, setCombos] = useState<Combo[]>([]);
   const [models, setModels] = useState<GatewayModel[]>([]);
@@ -13,7 +25,7 @@ export function CombosPage() {
 
   // Edit / reorder state
   const [reorderedCandidates, setReorderedCandidates] = useState<
-    Record<string, Array<{ provider: string; modelId: string }>>
+    Record<string, Array<{ provider: string; modelId: string; group?: string; weight?: number | null }>>
   >({});
   const [savingReorderId, setSavingReorderId] = useState<string | null>(null);
 
@@ -21,19 +33,32 @@ export function CombosPage() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [strategy, setStrategy] = useState('fallback');
   const [maxAttempts, setMaxAttempts] = useState(3);
   const [deadlineMs, setDeadlineMs] = useState(60000);
   const [ttftTimeoutMs, setTtftTimeoutMs] = useState(15000);
   const [allowFallback, setAllowFallback] = useState(true);
   const [selectedCandidates, setSelectedCandidates] = useState<
-    Array<{ provider: string; modelId: string }>
+    Array<{ provider: string; modelId: string; group: string; weight: number }>
   >([]);
   const [candidateToAdd, setCandidateToAdd] = useState<{ provider: string; modelId: string }>({
     provider: '',
     modelId: '',
   });
+  const [candidateWeight, setCandidateWeight] = useState<number>(1);
+  const [candidateGroup, setCandidateGroup] = useState<string>('main');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Explain / Plan preview state
+  const [explainCombo, setExplainCombo] = useState<Combo | null>(null);
+  const [explainTask, setExplainTask] = useState<string>('');
+  const [explainPrompt, setExplainPrompt] = useState<string>(
+    'Provide a structured summary of the core findings.',
+  );
+  const [explainLoading, setExplainLoading] = useState(false);
+  const [explainResult, setExplainResult] = useState<any | null>(null);
+  const [explainError, setExplainError] = useState<string | null>(null);
 
   const fetchData = async () => {
     setLoading(true);
@@ -49,11 +74,16 @@ export function CombosPage() {
       setPresets(presetList);
 
       // Initialize reordered candidates map
-      const initialMap: Record<string, Array<{ provider: string; modelId: string }>> = {};
+      const initialMap: Record<
+        string,
+        Array<{ provider: string; modelId: string; group?: string; weight?: number | null }>
+      > = {};
       for (const c of comboList) {
         initialMap[c.id] = c.candidates.map((cand) => ({
           provider: cand.provider,
           modelId: cand.modelId,
+          group: cand.group,
+          weight: cand.weight,
         }));
       }
       setReorderedCandidates(initialMap);
@@ -105,7 +135,15 @@ export function CombosPage() {
 
   const handleAddCandidateToDraft = () => {
     if (!candidateToAdd.provider || !candidateToAdd.modelId) return;
-    setSelectedCandidates((prev) => [...prev, { ...candidateToAdd }]);
+    setSelectedCandidates((prev) => [
+      ...prev,
+      {
+        provider: candidateToAdd.provider,
+        modelId: candidateToAdd.modelId,
+        group: candidateGroup.trim() || 'main',
+        weight: Math.max(1, Math.min(1000, Number(candidateWeight) || 1)),
+      },
+    ]);
   };
 
   const handleRemoveCandidateFromDraft = (index: number) => {
@@ -131,6 +169,7 @@ export function CombosPage() {
         name: name.trim(),
         description: description.trim() || null,
         enabled: true,
+        strategy,
         policy: {
           maxAttempts,
           deadlineMs,
@@ -140,11 +179,12 @@ export function CombosPage() {
           allowUnknownCapabilities: true,
         },
         candidates: selectedCandidates,
-      });
+      } as any);
 
       setIsCreateModalOpen(false);
       setName('');
       setDescription('');
+      setStrategy('fallback');
       setSelectedCandidates([]);
       await fetchData();
     } catch (err: any) {
@@ -164,28 +204,64 @@ export function CombosPage() {
     }
   };
 
-  if (loading) return <LoadingSpinner text="Loading combos..." />;
+  const handleOpenExplain = async (combo: Combo) => {
+    setExplainCombo(combo);
+    setExplainLoading(true);
+    setExplainError(null);
+    setExplainResult(null);
+
+    try {
+      const res = await api.planCombo(combo.id, {
+        task: explainTask || undefined,
+        messages: [{ role: 'user', content: explainPrompt }],
+      });
+      setExplainResult(res);
+    } catch (err: any) {
+      setExplainError(err.message || 'Failed to generate plan explanation');
+    } finally {
+      setExplainLoading(false);
+    }
+  };
+
+  const handleRefreshExplain = async () => {
+    if (!explainCombo) return;
+    setExplainLoading(true);
+    setExplainError(null);
+    try {
+      const res = await api.planCombo(explainCombo.id, {
+        task: explainTask || undefined,
+        messages: [{ role: 'user', content: explainPrompt }],
+      });
+      setExplainResult(res);
+    } catch (err: any) {
+      setExplainError(err.message || 'Failed to generate plan explanation');
+    } finally {
+      setExplainLoading(false);
+    }
+  };
+
+  if (loading) return <LoadingSpinner text="Loading virtual models..." />;
   if (error) return <ErrorState message={error} onRetry={fetchData} />;
 
   return (
-    <div className="page-container">
+    <div className="page-container tech-grid-bg">
       <div className="page-header">
         <div>
-          <h2>Combos & Routing Chains</h2>
+          <h2>Virtual Models & Combos</h2>
           <p className="page-subtitle">
-            Named multi-provider fallback chains with atomic priority ordering
+            Smart multi-provider virtual models with deterministic load-balancing, fallback, and routing strategies
           </p>
         </div>
         <button className="btn btn-primary" onClick={() => setIsCreateModalOpen(true)}>
-          + Create Combo
+          + Create Virtual Model
         </button>
       </div>
 
       {combos.length === 0 ? (
         <EmptyState
-          title="No combos defined"
-          message="Create a named combo (e.g. combo/default or combo/fast) to configure priority fallback across models."
-          actionLabel="Create Combo"
+          title="No virtual models defined"
+          message="Create a named combo (e.g. combo/default, combo/weighted or combo/smart) to configure routing across models."
+          actionLabel="Create Virtual Model"
           onAction={() => setIsCreateModalOpen(true)}
         />
       ) : (
@@ -196,7 +272,12 @@ export function CombosPage() {
             const hasChangedOrder =
               JSON.stringify(currentCandidates) !==
               JSON.stringify(
-                originalCandidates.map((c) => ({ provider: c.provider, modelId: c.modelId })),
+                originalCandidates.map((c) => ({
+                  provider: c.provider,
+                  modelId: c.modelId,
+                  group: c.group,
+                  weight: c.weight,
+                })),
               );
 
             return (
@@ -204,7 +285,9 @@ export function CombosPage() {
                 <div className="combo-card-header">
                   <div>
                     <div className="combo-title-row">
+                      <span className="virtual-badge">Virtual Model</span>
                       <span className="combo-badge">combo/{combo.name}</span>
+                      <span className="strategy-badge">{combo.strategy || 'fallback'}</span>
                       <span
                         className={`status-pill ${combo.enabled ? 'status-healthy' : 'status-disabled'}`}
                       >
@@ -215,6 +298,13 @@ export function CombosPage() {
                   </div>
 
                   <div className="btn-group">
+                    <button
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => handleOpenExplain(combo)}
+                      title="Inspect routing sequence and rules with zero upstream calls"
+                    >
+                      🔍 Plan Preview
+                    </button>
                     {hasChangedOrder && (
                       <button
                         className="btn btn-primary btn-xs"
@@ -235,6 +325,9 @@ export function CombosPage() {
 
                 <div className="combo-policy-summary">
                   <span>
+                    Strategy: <strong>{combo.strategy || 'fallback'}</strong>
+                  </span>
+                  <span>
                     Attempts: <strong>{combo.policy.maxAttempts}</strong>
                   </span>
                   <span>
@@ -248,22 +341,30 @@ export function CombosPage() {
                   </span>
                 </div>
 
-                {/* Candidate fallback chain */}
+                {/* Candidate chain */}
                 <div className="candidates-list">
-                  <h4 className="candidates-title">Fallback Chain (Evaluated top to bottom)</h4>
+                  <h4 className="candidates-title">
+                    Configured Candidates ({combo.strategy === 'weighted' ? 'Weighted Rotation' : 'Priority Sequence'})
+                  </h4>
                   {currentCandidates.map((cand, idx) => (
                     <div key={`${cand.provider}-${cand.modelId}-${idx}`} className="candidate-row">
                       <span className="candidate-rank">#{idx + 1}</span>
                       <div className="candidate-info">
                         <strong>{cand.provider}</strong>
                         <span className="candidate-model">{cand.modelId}</span>
+                        {cand.group && cand.group !== 'main' && (
+                          <span className="candidate-meta-tag">group: {cand.group}</span>
+                        )}
+                        {cand.weight != null && cand.weight > 1 && (
+                          <span className="candidate-meta-tag">weight: {cand.weight}</span>
+                        )}
                       </div>
                       <div className="candidate-actions">
                         <button
                           className="btn btn-ghost btn-xs"
                           disabled={idx === 0}
                           onClick={() => moveCandidate(combo.id, idx, 'up')}
-                          title="Move candidate up in priority"
+                          title="Move candidate up"
                         >
                           ▲
                         </button>
@@ -271,7 +372,7 @@ export function CombosPage() {
                           className="btn btn-ghost btn-xs"
                           disabled={idx === currentCandidates.length - 1}
                           onClick={() => moveCandidate(combo.id, idx, 'down')}
-                          title="Move candidate down in priority"
+                          title="Move candidate down"
                         >
                           ▼
                         </button>
@@ -285,16 +386,142 @@ export function CombosPage() {
         </div>
       )}
 
+      {/* Plan Preview / Explain Modal */}
+      {explainCombo && (
+        <Modal
+          title={`Routing Plan Preview — combo/${explainCombo.name}`}
+          onClose={() => setExplainCombo(null)}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-end' }}>
+              <div style={{ flex: 1 }}>
+                <label style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                  Sample Prompt
+                </label>
+                <input
+                  type="text"
+                  className="form-control"
+                  value={explainPrompt}
+                  onChange={(e) => setExplainPrompt(e.target.value)}
+                  placeholder="Enter sample prompt to estimate tokens..."
+                />
+              </div>
+              <div style={{ width: '160px' }}>
+                <label style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                  Task Hint (x-gateway-task)
+                </label>
+                <input
+                  type="text"
+                  className="form-control"
+                  value={explainTask}
+                  onChange={(e) => setExplainTask(e.target.value)}
+                  placeholder="e.g. coding, chat"
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleRefreshExplain}
+                disabled={explainLoading}
+              >
+                {explainLoading ? 'Evaluating...' : 'Simulate'}
+              </button>
+            </div>
+
+            {explainError && <div className="alert alert-error">{explainError}</div>}
+
+            {explainResult && (
+              <>
+                <div className="explain-summary-card">
+                  <div>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Active Strategy</span>
+                    <div style={{ fontWeight: 700, color: '#fde68a' }}>{explainResult.strategy}</div>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Estimated Input Tokens</span>
+                    <div style={{ fontWeight: 700 }}>~{explainResult.estimatedInputTokens} tokens</div>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Max Upstream Calls</span>
+                    <div style={{ fontWeight: 700 }}>{explainResult.worstCaseUpstreamCalls} calls</div>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Estimated Simulation Cost</span>
+                    <div style={{ fontWeight: 700, color: '#34d399' }}>$0.00 (Zero I/O)</div>
+                  </div>
+                </div>
+
+                <div>
+                  <h4 style={{ fontSize: '0.85rem', marginBottom: '0.5rem', textTransform: 'uppercase', color: 'var(--color-text-muted)' }}>
+                    Execution Sequence (Top candidate tried first)
+                  </h4>
+                  <table className="explain-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Provider</th>
+                        <th>Model ID</th>
+                        <th>Account</th>
+                        <th>Group</th>
+                        <th>Weight</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {explainResult.orderedCandidates.map((cand: any, idx: number) => (
+                        <tr key={idx}>
+                          <td><strong>#{idx + 1}</strong></td>
+                          <td>{cand.provider}</td>
+                          <td><code>{cand.modelId}</code></td>
+                          <td>{cand.accountLabel || cand.accountId}</td>
+                          <td>{cand.group || 'main'}</td>
+                          <td>{cand.weight ?? 1}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {explainResult.excludedTargets && explainResult.excludedTargets.length > 0 && (
+                  <div style={{ marginTop: '0.75rem' }}>
+                    <h4 style={{ fontSize: '0.85rem', marginBottom: '0.5rem', textTransform: 'uppercase', color: '#f87171' }}>
+                      Excluded Targets ({explainResult.excludedTargets.length})
+                    </h4>
+                    <table className="explain-table">
+                      <thead>
+                        <tr>
+                          <th>Provider</th>
+                          <th>Model ID</th>
+                          <th>Reason Excluded</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {explainResult.excludedTargets.map((exc: any, idx: number) => (
+                          <tr key={idx}>
+                            <td>{exc.provider}</td>
+                            <td><code>{exc.modelId}</code></td>
+                            <td style={{ color: '#fca5a5' }}>{exc.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
+
       {/* Create Combo Modal */}
       {isCreateModalOpen && (
-        <Modal title="Create Fallback Combo" onClose={() => setIsCreateModalOpen(false)}>
+        <Modal title="Create Virtual Model" onClose={() => setIsCreateModalOpen(false)}>
           <form onSubmit={handleCreateCombo} className="modal-form">
             <div className="form-group">
-              <label>Combo Name (Resolves as combo/&lt;name&gt;)</label>
+              <label>Virtual Model Name (Resolves as combo/&lt;name&gt;)</label>
               <input
                 type="text"
                 className="form-control"
-                placeholder="e.g. default, reasoning, code"
+                placeholder="e.g. default, reasoning, smart-router"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
@@ -306,10 +533,29 @@ export function CombosPage() {
               <input
                 type="text"
                 className="form-control"
-                placeholder="e.g. Primary coding fallback with Groq failover"
+                placeholder="e.g. Smart high-availability model for code generation"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />
+            </div>
+
+            {/* Strategy Selector */}
+            <div className="form-group">
+              <label>Routing Strategy</label>
+              <select
+                className="form-control"
+                value={strategy}
+                onChange={(e) => setStrategy(e.target.value)}
+              >
+                {TIER1_STRATEGIES.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+              <span className="form-help">
+                All Tier 1 strategies return standard OpenAI-compatible completions and inherit automatic fallbacks and cooldown isolation.
+              </span>
             </div>
 
             <div className="form-row">
@@ -322,6 +568,16 @@ export function CombosPage() {
                   max="10"
                   value={maxAttempts}
                   onChange={(e) => setMaxAttempts(Number(e.target.value))}
+                />
+              </div>
+              <div className="form-group">
+                <label>Global Deadline (ms)</label>
+                <input
+                  type="number"
+                  className="form-control"
+                  step="5000"
+                  value={deadlineMs}
+                  onChange={(e) => setDeadlineMs(Number(e.target.value))}
                 />
               </div>
               <div className="form-group">
@@ -350,9 +606,10 @@ export function CombosPage() {
             {/* Candidate Selector */}
             <div className="form-group">
               <label>Add Candidate Model</label>
-              <div className="candidate-picker-row">
+              <div className="candidate-picker-row" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <select
                   className="form-control"
+                  style={{ flex: 2, minWidth: '220px' }}
                   value={`${candidateToAdd.provider}:::${candidateToAdd.modelId}`}
                   onChange={(e) => {
                     const [p, m] = e.target.value.split(':::');
@@ -365,6 +622,29 @@ export function CombosPage() {
                     </option>
                   ))}
                 </select>
+
+                <input
+                  type="text"
+                  className="form-control"
+                  style={{ flex: 1, minWidth: '90px' }}
+                  placeholder="Group (main)"
+                  value={candidateGroup}
+                  onChange={(e) => setCandidateGroup(e.target.value)}
+                  title="Target group for smart routing rules (default: main)"
+                />
+
+                <input
+                  type="number"
+                  className="form-control"
+                  style={{ width: '90px' }}
+                  min="1"
+                  max="1000"
+                  placeholder="Weight"
+                  value={candidateWeight}
+                  onChange={(e) => setCandidateWeight(Number(e.target.value))}
+                  title="Weight (1-1000) for weighted round-robin"
+                />
+
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -385,6 +665,14 @@ export function CombosPage() {
                   <div key={idx} className="draft-candidate-item">
                     <span>
                       #{idx + 1}: <strong>{cand.provider}</strong> / {cand.modelId}
+                      <span className="candidate-meta-tag" style={{ marginLeft: '0.5rem' }}>
+                        group: {cand.group}
+                      </span>
+                      {cand.weight > 1 && (
+                        <span className="candidate-meta-tag" style={{ marginLeft: '0.35rem' }}>
+                          weight: {cand.weight}
+                        </span>
+                      )}
                     </span>
                     <button
                       type="button"
@@ -409,7 +697,7 @@ export function CombosPage() {
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving}>
-                {saving ? 'Creating...' : 'Create Combo'}
+                {saving ? 'Creating...' : 'Create Virtual Model'}
               </button>
             </div>
           </form>

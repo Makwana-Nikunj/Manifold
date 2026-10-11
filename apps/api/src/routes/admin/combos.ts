@@ -9,7 +9,11 @@ import {
 import { getDb } from '../../db/client.js';
 import { combosRepo } from '../../db/repositories.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
+import { validateComboConfig } from '../../services/combo-validator.js';
+import { estimateInputTokens } from '../../services/context-estimate.js';
+import { defaultHealthState, resolveModelRoute } from '../../services/router.js';
 import { getSnapshotManager } from '../../snapshot/index.js';
+import type { ValidatedChatRequest } from '../v1/validation.js';
 
 export async function adminComboRoutes(fastify: FastifyInstance) {
   // 1. GET /api/admin/combos
@@ -199,6 +203,143 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
         status: 'ok',
         comboId: id,
         candidates: savedCandidates,
+      });
+    },
+  );
+
+  // 6. POST /api/admin/combos/validate — validate draft combo without saving (§6.11, Task 10.10)
+  fastify.post('/api/admin/combos/validate', async (request: FastifyRequest, reply: FastifyReply) => {
+    const snapshot = getSnapshotManager()?.getSnapshot();
+    const result = validateComboConfig(
+      request.body as Parameters<typeof validateComboConfig>[0],
+      snapshot,
+    );
+    return await reply.status(200).send(result);
+  });
+
+  // 7. POST /api/admin/combos/:id/plan — explain endpoint (§6.11, Task 10.10)
+  fastify.post(
+    '/api/admin/combos/:id/plan',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const { id } = request.params;
+      const snapshot = getSnapshotManager()?.getSnapshot();
+      if (!snapshot) {
+        throw new GatewayError({
+          code: ErrorCode.CONFIG_UNAVAILABLE,
+          message: 'Gateway configuration is unavailable',
+          status: 503,
+        });
+      }
+
+      // Look up combo by ID or name
+      let combo = Array.from(snapshot.combos.values()).find((c) => c.id === id || c.name === id);
+      if (!combo) {
+        const db = getDb();
+        const fromDb = await combosRepo.getById(db, id);
+        if (fromDb) {
+          combo = snapshot.combos.get(fromDb.name);
+        }
+      }
+
+      if (!combo) {
+        throw new GatewayError({
+          code: ErrorCode.NOT_FOUND,
+          message: `Combo "${id}" not found`,
+          status: 404,
+        });
+      }
+
+      const body = (request.body || {}) as {
+        messages?: unknown[];
+        tools?: unknown[];
+        task?: string;
+        stream?: boolean;
+        max_tokens?: number;
+      };
+
+      const sampleReq: ValidatedChatRequest = {
+        model: `combo/${combo.name}`,
+        messages: (Array.isArray(body.messages) && body.messages.length > 0
+          ? body.messages
+          : [{ role: 'user', content: 'Sample test prompt' }]) as ValidatedChatRequest['messages'],
+        stream: Boolean(body.stream),
+        tools: (Array.isArray(body.tools)
+          ? body.tools
+          : undefined) as ValidatedChatRequest['tools'],
+        max_tokens: typeof body.max_tokens === 'number' ? body.max_tokens : undefined,
+      };
+
+      const now = Date.now();
+      const plan = resolveModelRoute(
+        sampleReq.model,
+        snapshot,
+        defaultHealthState,
+        sampleReq,
+        {
+          now,
+          taskHint: body.task,
+        },
+      );
+
+      // Identify excluded candidates
+      const excludedTargets: Array<{
+        provider: string;
+        modelId: string;
+        reason: string;
+      }> = [];
+
+      for (const cand of combo.candidates) {
+        const canonical = `${cand.provider}/${cand.modelId}`;
+        const isIncluded = plan.candidates.some(
+          (c) => c.provider === cand.provider && c.modelId === cand.modelId,
+        );
+
+        if (!isIncluded) {
+          let reason = 'Filtered out by strategy ordering or group selection';
+          const modelRecord = snapshot.models.get(canonical);
+          if (sampleReq.tools && modelRecord?.capabilities.tools === false) {
+            reason = 'Model does not support tools';
+          } else if (sampleReq.stream && modelRecord?.capabilities.stream === false) {
+            reason = 'Model does not support streaming';
+          } else {
+            const providerAccounts = Array.from(snapshot.accounts.values()).filter(
+              (a) => a.provider === cand.provider && a.enabled,
+            );
+            if (providerAccounts.length === 0) {
+              reason = 'No enabled provider accounts configured';
+            } else if (
+              providerAccounts.every((a) =>
+                !defaultHealthState.isAvailable(a.id, now, cand.modelId),
+              )
+            ) {
+              reason = 'All accounts for this model are currently in rate-limit cooldown';
+            }
+          }
+
+          excludedTargets.push({
+            provider: cand.provider,
+            modelId: cand.modelId,
+            reason,
+          });
+        }
+      }
+
+      return await reply.status(200).send({
+        comboId: combo.id,
+        comboName: combo.name,
+        canonicalName: plan.canonicalName,
+        strategy: plan.strategy ?? combo.strategy,
+        estimatedInputTokens: estimateInputTokens(sampleReq),
+        worstCaseUpstreamCalls: plan.candidates.length,
+        orderedCandidates: plan.candidates.map((c) => ({
+          provider: c.provider,
+          modelId: c.modelId,
+          accountId: c.account.id,
+          accountLabel: c.account.label,
+          group: c.group,
+          weight: c.weight,
+        })),
+        excludedTargets,
       });
     },
   );

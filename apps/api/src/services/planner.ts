@@ -221,12 +221,19 @@ export function planRoute(
     }
 
     const strategyName = combo.strategy;
-    const orderingStrategy = getOrderingStrategy(strategyName) ?? getFallbackOrderingStrategy();
+    const isNewEnabled = Boolean(snapshot.enableNewStrategies);
+    const effectiveStrategyName =
+      isNewEnabled || strategyName === 'priority' || strategyName === 'fallback'
+        ? strategyName
+        : 'fallback';
+    const orderingStrategy = getOrderingStrategy(effectiveStrategyName) ?? getFallbackOrderingStrategy();
     const orderedCandidates = orderingStrategy.orderCandidates(candidates, {
       request,
       snapshot,
       health,
       now,
+      comboName: combo.name,
+      taskHint: options?.taskHint,
       clock: options?.clock,
       rng: options?.rng,
       strategyConfig: combo.strategyConfig,

@@ -224,6 +224,45 @@ export const api = {
     });
   },
 
+  async validateCombo(
+    data: any,
+  ): Promise<{ valid: boolean; errors: string[]; warnings: string[] }> {
+    return request('/api/admin/combos/validate', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async planCombo(
+    id: string,
+    sampleRequest?: { messages?: unknown[]; tools?: unknown[]; task?: string; stream?: boolean },
+  ): Promise<{
+    comboId: string;
+    comboName: string;
+    canonicalName: string;
+    strategy: string;
+    estimatedInputTokens: number;
+    worstCaseUpstreamCalls: number;
+    orderedCandidates: Array<{
+      provider: string;
+      modelId: string;
+      accountId: string;
+      accountLabel: string;
+      group?: string;
+      weight?: number | null;
+    }>;
+    excludedTargets: Array<{
+      provider: string;
+      modelId: string;
+      reason: string;
+    }>;
+  }> {
+    return request(`/api/admin/combos/${id}/plan`, {
+      method: 'POST',
+      body: JSON.stringify(sampleRequest || {}),
+    });
+  },
+
   // Keys
   async getKeys(): Promise<ApiKey[]> {
     return request('/api/admin/keys');

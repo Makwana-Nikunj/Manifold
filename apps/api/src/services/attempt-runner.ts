@@ -5,6 +5,7 @@ import type { ClassifiedError, ProviderAdapter } from '../providers/types.js';
 import type { ValidatedChatRequest } from '../routes/v1/validation.js';
 import type { Clock } from './clock.js';
 import { systemClock } from './clock.js';
+import { defaultAccountInFlightRegistry, type AccountInFlightRegistry } from './in-flight-registry.js';
 import type { RouteCandidate } from './planner-types.js';
 
 export const CONNECT_TIMEOUT_MS = 10_000;
@@ -74,12 +75,13 @@ export interface AttemptParams {
  * AttemptRunner primitive (§6.4, §6.6, Task 8.7).
  * Encapsulates timeout calculation, abort linking, adapter invocation,
  * TTFT timing, pre-commit first chunk verification, error classification,
- * and per-step usage tracking.
+ * in-flight counter tracking, and per-step usage tracking.
  */
 export class AttemptRunner {
   constructor(
     private adapter: ProviderAdapter = new OpenAICompatAdapter(),
     private clock: Clock = systemClock,
+    private accountInFlight: AccountInFlightRegistry = defaultAccountInFlightRegistry,
   ) {}
 
   async runAttempt(params: AttemptParams): Promise<AttemptResult> {
@@ -109,9 +111,16 @@ export class AttemptRunner {
     };
     requestSignal.addEventListener('abort', onAbort, { once: true });
 
+    let inFlightDecremented = false;
+    this.accountInFlight.increment(candidate.account.id);
+
     const cleanup = () => {
       clearTimeout(timeoutId);
       requestSignal.removeEventListener('abort', onAbort);
+      if (!inFlightDecremented) {
+        inFlightDecremented = true;
+        this.accountInFlight.decrement(candidate.account.id);
+      }
     };
 
     try {

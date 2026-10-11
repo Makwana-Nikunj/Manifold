@@ -32,4 +32,5 @@ export interface PlanOptions {
   rng?: Rng;
   noRetryHeader?: boolean;
   keyScope?: KeyScope | null;
+  taskHint?: string;
 }

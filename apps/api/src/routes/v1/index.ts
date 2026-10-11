@@ -7,6 +7,7 @@ import { GatewayError } from '../../middleware/gateway-error.js';
 import { logger } from '../../observability/index.js';
 import { defaultAttemptRunner, MIN_ATTEMPT_BUDGET_MS } from '../../services/attempt-runner.js';
 import { defaultConcurrencyLimiter } from '../../services/concurrency-limiter.js';
+import { lastKnownGoodOrderingStrategy } from '../../services/ordering/last-known-good.js';
 import {
   defaultHealthState,
   isComboAllowedByKeyScope,
@@ -205,6 +206,8 @@ export async function v1Routes(fastify: FastifyInstance) {
         }
 
         const noRetryHeader = request.headers['x-gateway-no-retry'] === '1';
+        const taskHintHeader = request.headers['x-gateway-task'];
+        const taskHint = typeof taskHintHeader === 'string' ? taskHintHeader : undefined;
         const keyScope = request.gatewayKey?.scope as KeyScope | null;
 
         // Plan routing candidates (§6.4, §6.7, Task 4.5)
@@ -217,6 +220,7 @@ export async function v1Routes(fastify: FastifyInstance) {
             now: startTime,
             noRetryHeader,
             keyScope,
+            taskHint,
           },
         );
         const candidates = routePlan.candidates;
@@ -274,6 +278,15 @@ export async function v1Routes(fastify: FastifyInstance) {
               reply.header('x-gateway-provider', servingProvider);
               reply.header('x-gateway-model', servingModel);
               reply.header('x-gateway-attempts', String(attemptCount));
+              if (routePlan.type === 'combo') {
+                reply.header('x-gateway-combo', routePlan.canonicalName);
+                reply.header('x-gateway-steps', String(attemptCount));
+                lastKnownGoodOrderingStrategy.recordSuccess(
+                  routePlan.canonicalName.replace(/^combo\//, ''),
+                  candidate,
+                  Date.now(),
+                );
+              }
               if (ignoredFields.length > 0) {
                 reply.header('x-gateway-ignored-fields', ignoredFields.join(', '));
               }
@@ -372,6 +385,15 @@ export async function v1Routes(fastify: FastifyInstance) {
             reply.raw.setHeader('x-gateway-provider', servingProvider);
             reply.raw.setHeader('x-gateway-model', servingModel);
             reply.raw.setHeader('x-gateway-attempts', String(attemptCount));
+            if (routePlan.type === 'combo') {
+              reply.raw.setHeader('x-gateway-combo', routePlan.canonicalName);
+              reply.raw.setHeader('x-gateway-steps', String(attemptCount));
+              lastKnownGoodOrderingStrategy.recordSuccess(
+                routePlan.canonicalName.replace(/^combo\//, ''),
+                candidate,
+                Date.now(),
+              );
+            }
             if (ignoredFields.length > 0) {
               reply.raw.setHeader('x-gateway-ignored-fields', ignoredFields.join(', '));
             }
@@ -380,6 +402,10 @@ export async function v1Routes(fastify: FastifyInstance) {
             reply.header('x-gateway-provider', servingProvider);
             reply.header('x-gateway-model', servingModel);
             reply.header('x-gateway-attempts', String(attemptCount));
+            if (routePlan.type === 'combo') {
+              reply.header('x-gateway-combo', routePlan.canonicalName);
+              reply.header('x-gateway-steps', String(attemptCount));
+            }
             if (ignoredFields.length > 0) {
               reply.header('x-gateway-ignored-fields', ignoredFields.join(', '));
             }

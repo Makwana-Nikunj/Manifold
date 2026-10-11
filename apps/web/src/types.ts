@@ -62,7 +62,12 @@ export interface GatewayModel {
   modelId: string;
   displayName: string;
   contextLimit: number | null;
+  maxOutputTokens?: number | null;
   capabilities: ModelCapabilities;
+  priceInputPerMtok?: number | null;
+  priceOutputPerMtok?: number | null;
+  priceCurrency?: string | null;
+  priceSource?: string | null;
   enabled: boolean;
   source: string;
   createdAt: string;
@@ -84,6 +89,8 @@ export interface ComboCandidate {
   position: number;
   provider: string;
   modelId: string;
+  group?: string;
+  weight?: number | null;
   accountAllowlist?: string[] | null;
   settings?: Record<string, unknown> | null;
 }
@@ -93,6 +100,9 @@ export interface Combo {
   name: string;
   description: string | null;
   enabled: boolean;
+  strategy?: string;
+  strategyConfig?: Record<string, unknown> | null;
+  budget?: Record<string, unknown> | null;
   policy: ComboPolicy;
   candidates: ComboCandidate[];
   createdAt: string;

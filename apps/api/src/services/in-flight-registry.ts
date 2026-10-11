@@ -84,3 +84,34 @@ export class InFlightRegistry {
 }
 
 export const defaultInFlightRegistry = new InFlightRegistry();
+
+/**
+ * Account In-Flight Registry — tracks active in-flight requests per provider account.
+ * Used by least_in_flight and p2c load-balancing strategies (Task 10.3).
+ */
+export class AccountInFlightRegistry {
+  private inFlight = new Map<string, number>();
+
+  public increment(accountId: string): void {
+    this.inFlight.set(accountId, (this.inFlight.get(accountId) ?? 0) + 1);
+  }
+
+  public decrement(accountId: string): void {
+    const cur = this.inFlight.get(accountId) ?? 0;
+    if (cur <= 1) {
+      this.inFlight.delete(accountId);
+    } else {
+      this.inFlight.set(accountId, cur - 1);
+    }
+  }
+
+  public getCount(accountId: string): number {
+    return this.inFlight.get(accountId) ?? 0;
+  }
+
+  public clear(): void {
+    this.inFlight.clear();
+  }
+}
+
+export const defaultAccountInFlightRegistry = new AccountInFlightRegistry();
