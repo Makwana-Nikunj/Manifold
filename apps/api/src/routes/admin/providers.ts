@@ -39,6 +39,8 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
         displayName: p.displayName,
         baseUrl: p.baseUrl,
         authHeader: p.authHeader,
+        category: p.category ?? 'cloud',
+        description: p.description,
         suggestedModels: p.suggestedModels,
         quirks: p.quirks,
       }));

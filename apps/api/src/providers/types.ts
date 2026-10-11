@@ -23,6 +23,8 @@ export interface ProviderPreset {
   displayName: string;
   baseUrl: string;
   authHeader?: 'bearer' | 'x-api-key';
+  category?: 'cloud' | 'local' | 'compatible';
+  description?: string;
   quirks?: {
     noStreamOptions?: boolean;
     noDeveloperRole?: boolean;

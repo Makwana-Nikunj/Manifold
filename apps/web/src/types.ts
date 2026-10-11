@@ -10,6 +10,8 @@ export interface ProviderPreset {
   displayName: string;
   baseUrl: string;
   authHeader: string;
+  category?: 'cloud' | 'local' | 'compatible';
+  description?: string;
   suggestedModels: string[];
   quirks?: Record<string, unknown>;
 }

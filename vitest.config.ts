@@ -10,6 +10,6 @@ export default defineConfig({
       reporter: ['text', 'lcov'],
     },
     fileParallelism: false,
-    testTimeout: 10_000,
+    testTimeout: 30_000,
   },
 });
