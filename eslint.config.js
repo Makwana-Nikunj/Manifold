@@ -40,6 +40,15 @@ export default tseslint.config(
     },
   },
   {
-    ignores: ['**/dist/**', '**/node_modules/**', 'apps/web/**', '*.config.*', 'apps/api/tsconfig.test.json'],
+    ignores: [
+      '**/dist/**',
+      '**/node_modules/**',
+      'apps/web/**',
+      '**/*.config.*',
+      '**/drizzle/**',
+      '**/*.js',
+      '**/*.d.ts',
+      'apps/api/tsconfig.test.json',
+    ],
   },
 );
