@@ -22,6 +22,7 @@
     "seed:dev": "npm run seed:dev -w apps/api",
     "reencrypt": "npm run reencrypt -w apps/api",
     "smoke": "npm run smoke -w apps/api",
+    "provider:conformance": "npm run provider:conformance -w apps/api",
     "bench": "npm run bench -w tools/bench",
     "lint": "eslint . --ext .ts,.tsx",
     "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",

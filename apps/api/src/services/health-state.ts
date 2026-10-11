@@ -25,6 +25,7 @@ export interface HealthStateOptions {
 
 export class HealthState {
   private readonly accounts = new Map<string, AccountHealth>();
+  private readonly modelCooldowns = new Map<string, number>(); // "${accountId}::${modelId}" -> cooldownUntil ms
   private readonly now: () => number;
   private readonly random: () => number;
 
@@ -50,9 +51,11 @@ export class HealthState {
   }
 
   /**
-   * Checks if an account is eligible to serve a request (not disabled, not auth_failed, not in cooldown).
+   * Checks if an account (and optionally specific model on that account) is eligible to serve a request.
+   * (§6.13, §9.4): If preset rateLimitScope is account_model, rate limits can be model-isolated.
+   * Auth failures and connection failures always cool the entire account.
    */
-  public isAvailable(accountId: string, currentTime = this.now()): boolean {
+  public isAvailable(accountId: string, currentTime = this.now(), modelId?: string): boolean {
     const health = this.get(accountId);
 
     if (health.status === 'disabled' || health.status === 'auth_failed') {
@@ -63,29 +66,42 @@ export class HealthState {
       return false;
     }
 
+    if (modelId) {
+      const modelExpiry = this.modelCooldowns.get(`${accountId}::${modelId}`);
+      if (modelExpiry && modelExpiry > currentTime) {
+        return false;
+      }
+    }
+
     return true;
   }
 
   /**
-   * Marks account as successfully serving an attempt. Resets failure counters and cooldown.
+   * Marks account as successfully serving an attempt. Resets failure counters and cooldowns.
    */
-  public recordSuccess(accountId: string): void {
+  public recordSuccess(accountId: string, modelId?: string): void {
     const health = this.get(accountId);
     health.status = 'healthy';
     health.consecutiveFailures = 0;
     health.cooldownUntil = 0;
     health.halfOpenInFlight = false;
     health.retryAfterSeconds = undefined;
+
+    if (modelId) {
+      this.modelCooldowns.delete(`${accountId}::${modelId}`);
+    }
   }
 
   /**
-   * Records a 429 rate limit failure (§6.7).
+   * Records a 429 rate limit failure (§6.7, §6.13, §9.4).
    * Honors upstream Retry-After if provided, else 30s growing exponentially up to 10 min with jitter.
+   * If modelId is provided (account_model scope), sets cooldown on (accountId, modelId).
    */
   public recordRateLimit(
     accountId: string,
     retryAfterSeconds?: number,
     currentTime = this.now(),
+    modelId?: string,
   ): void {
     const health = this.get(accountId);
     health.status = 'rate_limited';
@@ -94,9 +110,10 @@ export class HealthState {
     health.lastFailureAt = currentTime;
     health.halfOpenInFlight = false;
 
+    let cooldownUntil: number;
     if (retryAfterSeconds && retryAfterSeconds > 0) {
       health.retryAfterSeconds = retryAfterSeconds;
-      health.cooldownUntil = currentTime + retryAfterSeconds * 1000;
+      cooldownUntil = currentTime + retryAfterSeconds * 1000;
     } else {
       // 30s * 2^(failures - 1), capped at 600s (10 min)
       const baseSeconds = Math.min(
@@ -107,13 +124,20 @@ export class HealthState {
       const jitter = baseSeconds * 0.2 * this.random();
       const cooldownSec = baseSeconds + jitter;
       health.retryAfterSeconds = Math.ceil(cooldownSec);
-      health.cooldownUntil = currentTime + cooldownSec * 1000;
+      cooldownUntil = currentTime + cooldownSec * 1000;
+    }
+
+    if (modelId) {
+      this.modelCooldowns.set(`${accountId}::${modelId}`, cooldownUntil);
+    } else {
+      health.cooldownUntil = cooldownUntil;
     }
   }
 
   /**
    * Records general failure (5xx, timeout, connect reset, malformed stream).
    * 5s growing to 5 min after consecutive failures.
+   * Rule R-44: Auth and connection failures always cool the entire account.
    */
   public recordFailure(accountId: string, category: string, currentTime = this.now()): void {
     const health = this.get(accountId);
@@ -142,19 +166,38 @@ export class HealthState {
   /**
    * Returns remaining cooldown in milliseconds for an account (0 if ready).
    */
-  public getCooldownRemainingMs(accountId: string, currentTime = this.now()): number {
+  public getCooldownRemainingMs(
+    accountId: string,
+    currentTime = this.now(),
+    modelId?: string,
+  ): number {
     const health = this.get(accountId);
-    if (health.cooldownUntil <= currentTime) return 0;
-    return health.cooldownUntil - currentTime;
+    let remaining = 0;
+    if (health.cooldownUntil > currentTime) {
+      remaining = health.cooldownUntil - currentTime;
+    }
+
+    if (modelId) {
+      const modelExpiry = this.modelCooldowns.get(`${accountId}::${modelId}`);
+      if (modelExpiry && modelExpiry > currentTime) {
+        remaining = Math.max(remaining, modelExpiry - currentTime);
+      }
+    }
+
+    return remaining;
   }
 
   /**
    * Returns the soonest cooldown expiry among accounts, in seconds (for 429 Retry-After response header).
    */
-  public getSoonestCooldownExpirySeconds(accountIds: string[], currentTime = this.now()): number {
+  public getSoonestCooldownExpirySeconds(
+    accountIds: string[],
+    currentTime = this.now(),
+    modelId?: string,
+  ): number {
     let soonestMs = Infinity;
     for (const accId of accountIds) {
-      const remaining = this.getCooldownRemainingMs(accId, currentTime);
+      const remaining = this.getCooldownRemainingMs(accId, currentTime, modelId);
       if (remaining > 0 && remaining < soonestMs) {
         soonestMs = remaining;
       }
@@ -170,6 +213,7 @@ export class HealthState {
    */
   public reset(): void {
     this.accounts.clear();
+    this.modelCooldowns.clear();
   }
 }
 

@@ -193,15 +193,15 @@ export function ProvidersPage() {
       if (selectedCapability !== 'all') {
         const providerModels = modelsByProvider.get(p.id) || [];
         if (selectedCapability === 'chat') {
-          const hasChat = providerModels.some((m) => m.capabilities.chat);
+          const hasChat = p.supports?.chat || providerModels.some((m) => m.capabilities.chat);
           if (!hasChat && !p.suggestedModels?.length) return false;
         }
         if (selectedCapability === 'vision') {
-          const hasVision = providerModels.some((m) => m.capabilities.vision);
+          const hasVision = p.supports?.vision || providerModels.some((m) => m.capabilities.vision);
           if (!hasVision) return false;
         }
         if (selectedCapability === 'tools') {
-          const hasTools = providerModels.some((m) => m.capabilities.tools);
+          const hasTools = p.supports?.tools || providerModels.some((m) => m.capabilities.tools);
           if (!hasTools) return false;
         }
       }
@@ -605,6 +605,38 @@ export function ProvidersPage() {
                       <span className="provider-desc">
                         {preset.description || preset.baseUrl}
                       </span>
+                      {/* Verified Capabilities & Rate Limit Scope */}
+                      <div className="provider-badge-pills">
+                        {preset.supports?.chat && <span className="provider-cap-tag">✓ Chat</span>}
+                        {preset.supports?.stream && <span className="provider-cap-tag">✓ Stream</span>}
+                        {preset.supports?.tools && <span className="provider-cap-tag">✓ Tools</span>}
+                        {preset.supports?.vision && <span className="provider-cap-tag">✓ Vision</span>}
+                        {preset.supports?.jsonMode && <span className="provider-cap-tag">✓ JSON</span>}
+                        {preset.rateLimitScope && (
+                          <span
+                            className="provider-scope-pill"
+                            title={
+                              preset.rateLimitScope === 'account_model'
+                                ? 'Cooldowns are isolated per model'
+                                : 'Cooldowns affect the entire account'
+                            }
+                          >
+                            {preset.rateLimitScope === 'account_model'
+                              ? 'Model Cooldown'
+                              : 'Account Cooldown'}
+                          </span>
+                        )}
+                      </div>
+                      {/* Data Policy Note */}
+                      {preset.dataPolicyNote && (
+                        <div
+                          className="provider-policy-pill"
+                          title="Data Retention & Policy Note"
+                        >
+                          <span>🛡️</span>
+                          <span>{preset.dataPolicyNote}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -777,6 +809,12 @@ export function ProvidersPage() {
           onClose={() => setActiveModalPreset(null)}
         >
           <form onSubmit={handleSaveModal} className="modal-form">
+            {activeModalPreset.dataPolicyNote && (
+              <div className="provider-policy-pill" style={{ marginBottom: '1rem', padding: '0.4rem 0.6rem' }}>
+                <span>🛡️</span>
+                <span><strong>Data Policy:</strong> {activeModalPreset.dataPolicyNote}</span>
+              </div>
+            )}
             <div className="form-group">
               <label>Account Label</label>
               <input

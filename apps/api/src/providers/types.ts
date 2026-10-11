@@ -18,13 +18,46 @@ export interface ClassifiedError {
   retryAfterSeconds?: number;
 }
 
+export type RateLimitScope = 'account' | 'account_model';
+
+export interface PresetCapabilities {
+  chat?: boolean;
+  stream?: boolean;
+  tools?: boolean;
+  vision?: boolean;
+  jsonMode?: boolean;
+}
+
+export interface PresetDefaultModel {
+  modelId: string;
+  displayName: string;
+  contextLimit?: number;
+  maxOutputTokens?: number;
+  capabilities: {
+    chat: boolean | null;
+    stream: boolean | null;
+    tools: boolean | null;
+    vision: boolean | null;
+  };
+  pricing?: {
+    inputPerMtok?: number;
+    outputPerMtok?: number;
+    currency?: string;
+  };
+}
+
 export interface ProviderPreset {
   id: string;
   displayName: string;
   baseUrl: string;
-  authHeader?: 'bearer' | 'x-api-key';
+  authHeader?: 'bearer' | 'x-api-key' | 'none';
   category?: 'cloud' | 'local' | 'compatible';
   description?: string;
+  rateLimitScope?: RateLimitScope;
+  supports?: PresetCapabilities;
+  dataPolicyNote?: string;
+  modelsDiscovery?: boolean;
+  defaultModels?: PresetDefaultModel[];
   quirks?: {
     noStreamOptions?: boolean;
     noDeveloperRole?: boolean;

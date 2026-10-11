@@ -292,7 +292,7 @@ export async function v1Routes(fastify: FastifyInstance) {
                 'Inference completion delivered successfully',
               );
 
-              defaultHealthState.recordSuccess(candidate.account.id);
+              defaultHealthState.recordSuccess(candidate.account.id, candidate.modelId);
 
               defaultUsageBuffer.push({
                 id: crypto.randomUUID(),
@@ -320,7 +320,7 @@ export async function v1Routes(fastify: FastifyInstance) {
             }
 
             // Streaming response: TTFT already confirmed in AttemptRunner before commit!
-            defaultHealthState.recordSuccess(candidate.account.id);
+            defaultHealthState.recordSuccess(candidate.account.id, candidate.modelId);
 
             const servingProvider = outcome.servingProvider;
             const servingModel = outcome.servingModel;
@@ -438,11 +438,14 @@ export async function v1Routes(fastify: FastifyInstance) {
           lastError = outcome.error;
           lastErrorCategory = classified.category;
 
-          // Record cooldown / failure in HealthState (§6.7)
+          // Record cooldown / failure in HealthState (§6.7, §6.13, §9.4)
           if (classified.category === 'rate_limited') {
+            const isModelScoped = candidate.preset.rateLimitScope === 'account_model';
             defaultHealthState.recordRateLimit(
               candidate.account.id,
               classified.retryAfterSeconds,
+              Date.now(),
+              isModelScoped ? candidate.modelId : undefined,
             );
           } else {
             defaultHealthState.recordFailure(candidate.account.id, classified.category);

@@ -43,6 +43,11 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
         description: p.description,
         suggestedModels: p.suggestedModels,
         quirks: p.quirks,
+        rateLimitScope: p.rateLimitScope ?? 'account',
+        supports: p.supports,
+        dataPolicyNote: p.dataPolicyNote,
+        modelsDiscovery: p.modelsDiscovery,
+        defaultModels: p.defaultModels,
       }));
       return await reply.status(200).send(presets);
     },

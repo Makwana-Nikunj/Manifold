@@ -174,8 +174,8 @@ export function planRoute(
           continue;
         }
 
-        // Check health cooldown (§6.7)
-        if (!health.isAvailable(account.id, now)) {
+        // Check health cooldown (§6.7, §9.4)
+        if (!health.isAvailable(account.id, now, cand.modelId)) {
           rateLimitedAccountsCount++;
           continue;
         }
@@ -358,8 +358,8 @@ export function planRoute(
     });
   }
 
-  // Filter available accounts (not in cooldown)
-  const availableAccounts = accounts.filter((acc) => health.isAvailable(acc.id, now));
+  // Filter available accounts (not in cooldown, scope-aware §9.4)
+  const availableAccounts = accounts.filter((acc) => health.isAvailable(acc.id, now, targetModelId));
 
   if (availableAccounts.length === 0) {
     throw new GatewayError({
@@ -370,6 +370,7 @@ export function planRoute(
       retryAfter: health.getSoonestCooldownExpirySeconds(
         accounts.map((a) => a.id),
         now,
+        targetModelId,
       ),
     });
   }

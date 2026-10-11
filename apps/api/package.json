@@ -14,7 +14,8 @@
     "bootstrap": "tsx src/scripts/bootstrap.ts",
     "seed:dev": "tsx src/scripts/seed-dev.ts",
     "reencrypt": "tsx src/scripts/reencrypt.ts",
-    "smoke": "tsx src/scripts/smoke.ts"
+    "smoke": "tsx src/scripts/smoke.ts",
+    "provider:conformance": "vitest run test/providers/conformance.test.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

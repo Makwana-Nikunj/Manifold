@@ -14,6 +14,27 @@ export interface ProviderPreset {
   description?: string;
   suggestedModels: string[];
   quirks?: Record<string, unknown>;
+  rateLimitScope?: 'account' | 'account_model';
+  supports?: {
+    chat?: boolean;
+    stream?: boolean;
+    tools?: boolean;
+    vision?: boolean;
+    jsonMode?: boolean;
+  };
+  dataPolicyNote?: string;
+  modelsDiscovery?: boolean;
+  defaultModels?: Array<{
+    modelId: string;
+    displayName: string;
+    contextLimit?: number;
+    capabilities: {
+      chat: boolean | null;
+      stream: boolean | null;
+      tools: boolean | null;
+      vision: boolean | null;
+    };
+  }>;
 }
 
 export interface ProviderAccount {
