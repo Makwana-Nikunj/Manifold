@@ -15,7 +15,7 @@ import { formatAnthropicError } from '../routes/v1/anthropic-adapter.js';
 async function errorHandlerPlugin(fastify: FastifyInstance) {
   fastify.setErrorHandler((error, request, reply) => {
     const requestId = request.id;
-    const isAnthropic = request.url.startsWith('/v1/messages');
+    const isAnthropic = request.url.includes('/messages');
 
     if (isAnthropic) {
       void reply.header('anthropic-version', '2023-06-01');

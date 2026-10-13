@@ -133,7 +133,7 @@ export async function buildServer(opts?: { rateLimitMax?: number }) {
       return reply.sendFile('index.html');
     }
 
-    if (request.url.startsWith('/v1/messages')) {
+    if (request.url.includes('/messages')) {
       void reply.header('anthropic-version', '2023-06-01');
       return reply.status(404).send({
         type: 'error',

@@ -1130,21 +1130,22 @@ export async function v1Routes(fastify: FastifyInstance) {
   );
 
   // 6. POST /v1/messages — Anthropic-compatible Messages API for Claude Code & Anthropic SDKs
-  fastify.post(
-    '/v1/messages',
-    { preHandler: authenticateGatewayKey },
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      const { request: validatedReq, originalModel } = translateAnthropicToOpenAI(
-        request.body,
-      );
-      return await handleInferenceRequest(request, reply, {
-        validatedReq,
-        ignoredFields: [],
-        outputFormat: 'anthropic',
-        originalModel,
-      });
-    },
-  );
+  // Also register /v1/v1/messages and /messages aliases so both ANTHROPIC_BASE_URL with or without /v1 work seamlessly
+  const anthropicMessagesHandler = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { request: validatedReq, originalModel } = translateAnthropicToOpenAI(
+      request.body,
+    );
+    return await handleInferenceRequest(request, reply, {
+      validatedReq,
+      ignoredFields: [],
+      outputFormat: 'anthropic',
+      originalModel,
+    });
+  };
+
+  for (const path of ['/v1/messages', '/v1/v1/messages', '/messages']) {
+    fastify.post(path, { preHandler: authenticateGatewayKey }, anthropicMessagesHandler);
+  }
 
   await Promise.resolve();
 }

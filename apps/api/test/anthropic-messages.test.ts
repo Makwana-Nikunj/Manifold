@@ -185,6 +185,29 @@ describe('Anthropic Messages API Compatibility (/v1/messages)', () => {
     expect(body.usage.input_tokens).toBeGreaterThanOrEqual(0);
   });
 
+  it('serves requests directed to /v1/v1/messages and /messages aliases', async () => {
+    for (const url of ['/v1/v1/messages', '/messages']) {
+      const res = await server.inject({
+        method: 'POST',
+        url,
+        headers: {
+          'x-api-key': validKey.rawKey,
+          'anthropic-version': '2023-06-01',
+        },
+        payload: {
+          model: 'claude-3-7-sonnet',
+          messages: [{ role: 'user', content: 'Ping' }],
+          max_tokens: 64,
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['anthropic-version']).toBe('2023-06-01');
+      const body = res.json();
+      expect(body.type).toBe('message');
+    }
+  });
+
   it('resolves date-versioned models (e.g. claude-3-7-sonnet-20250219) cleanly', async () => {
     const res = await server.inject({
       method: 'POST',
