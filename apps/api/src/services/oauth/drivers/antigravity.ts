@@ -51,12 +51,13 @@ export class AntigravityDriver implements OAuthDriver {
       process.env['GOOGLE_OAUTH_CLIENT_ID'] ??
       process.env['GOOGLE_ANTIGRAVITY_CLIENT_ID'] ??
       process.env['GOOGLE_CLIENT_ID'] ??
-      'antigravity-client-id';
+      '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';
     this.clientSecret =
       options?.clientSecret ??
       process.env['ANTIGRAVITY_OAUTH_CLIENT_SECRET'] ??
       process.env['GOOGLE_OAUTH_CLIENT_SECRET'] ??
-      process.env['GOOGLE_CLIENT_SECRET'];
+      process.env['GOOGLE_CLIENT_SECRET'] ??
+      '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';
   }
 
   buildAuthorizationUrl(p: { state: string; challenge: string; redirectUri: string }): string {

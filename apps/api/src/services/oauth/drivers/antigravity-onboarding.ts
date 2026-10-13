@@ -31,11 +31,17 @@ export async function loadCodeAssist(
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
-          'User-Agent': 'antigravity',
+          'User-Agent': 'antigravity/2.5.5 windows/amd64',
           'X-Goog-Api-Client': 'google-api-nodejs-client/8.0.0',
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' } }),
+        body: JSON.stringify({
+          metadata: {
+            ideName: 'antigravity',
+            ideType: 'ANTIGRAVITY',
+            ideVersion: '2.5.5',
+          },
+        }),
         signal: signal ?? AbortSignal.timeout(8000),
       });
 
@@ -64,13 +70,17 @@ export async function onboardUser(
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
-          'User-Agent': 'antigravity',
+          'User-Agent': 'antigravity/2.5.5 windows/amd64',
           'X-Goog-Api-Client': 'google-api-nodejs-client/8.0.0',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           tierId: tierId || 'legacy-tier',
-          metadata: { ideType: 'ANTIGRAVITY' },
+          metadata: {
+            ideName: 'antigravity',
+            ideType: 'ANTIGRAVITY',
+            ideVersion: '2.5.5',
+          },
         }),
         signal: signal ?? AbortSignal.timeout(8000),
       });

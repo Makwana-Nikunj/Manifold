@@ -477,8 +477,8 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
             } catch {}
           }
 
-          if (!projectId) {
-            projectId = process.env['GOOGLE_CLOUD_PROJECT'] || 'manifold-ai-511508';
+          if (!projectId && process.env['GOOGLE_CLOUD_PROJECT']) {
+            projectId = process.env['GOOGLE_CLOUD_PROJECT'];
           }
 
           const modelClean = model.modelId.includes('/')
@@ -486,10 +486,10 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
             : model.modelId;
 
           targetUrl = 'https://cloudcode-pa.googleapis.com/v1internal:generateContent';
-          headers['User-Agent'] = 'antigravity';
+          headers['User-Agent'] = 'antigravity/2.5.5 windows/amd64';
           headers['X-Goog-Api-Client'] = 'google-api-nodejs-client/8.0.0';
           dispatchBody = {
-            project: projectId,
+            ...(projectId ? { project: projectId } : {}),
             model: modelClean,
             request: {
               contents: [{ role: 'user', parts: [{ text: 'hi' }] }],

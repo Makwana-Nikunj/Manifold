@@ -174,8 +174,8 @@ export class OpenAICompatAdapter implements ProviderAdapter {
         } catch {}
       }
 
-      if (!projectId) {
-        projectId = process.env['GOOGLE_CLOUD_PROJECT'] || 'manifold-ai-511508';
+      if (!projectId && process.env['GOOGLE_CLOUD_PROJECT']) {
+        projectId = process.env['GOOGLE_CLOUD_PROJECT'];
       }
 
       const convertedContents = Array.isArray(outboundBody['messages'])
@@ -185,12 +185,13 @@ export class OpenAICompatAdapter implements ProviderAdapter {
           }))
         : [];
 
+      headers['User-Agent'] = 'antigravity/2.5.5 windows/amd64';
       targetUrl = req.stream
         ? 'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse'
         : 'https://cloudcode-pa.googleapis.com/v1internal:generateContent';
 
       dispatchBody = {
-        project: projectId,
+        ...(projectId ? { project: projectId } : {}),
         model: servingModel,
         request: {
           contents: convertedContents,
