@@ -208,6 +208,31 @@ describe('Anthropic Messages API Compatibility (/v1/messages)', () => {
     }
   });
 
+  it('accepts role: "system" within messages array as sent by Claude Code', async () => {
+    const res = await server.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        'x-api-key': validKey.rawKey,
+        'anthropic-version': '2023-06-01',
+      },
+      payload: {
+        model: 'claude-3-7-sonnet',
+        messages: [
+          { role: 'user', content: 'Hello' },
+          { role: 'system', content: 'You are an internal helper.' },
+          { role: 'user', content: 'What is 2+2?' },
+        ],
+        max_tokens: 64,
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['anthropic-version']).toBe('2023-06-01');
+    const body = res.json();
+    expect(body.type).toBe('message');
+  });
+
   it('resolves date-versioned models (e.g. claude-3-7-sonnet-20250219) cleanly', async () => {
     const res = await server.inject({
       method: 'POST',

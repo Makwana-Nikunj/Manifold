@@ -32,33 +32,47 @@ const AnthropicToolUseContentSchema = z.object({
 const AnthropicToolResultContentSchema = z.object({
   type: z.literal('tool_result'),
   tool_use_id: z.string(),
-  content: z.union([z.string(), z.array(AnthropicTextContentSchema)]).optional(),
+  content: z.unknown().optional(),
   is_error: z.boolean().optional(),
-});
+}).passthrough();
 
-const AnthropicContentBlockSchema = z.discriminatedUnion('type', [
+const AnthropicThinkingContentSchema = z.object({
+  type: z.literal('thinking'),
+  thinking: z.string().optional(),
+  signature: z.string().optional(),
+}).passthrough();
+
+const AnthropicRedactedThinkingContentSchema = z.object({
+  type: z.literal('redacted_thinking'),
+  data: z.string().optional(),
+}).passthrough();
+
+const AnthropicContentBlockSchema = z.union([
   AnthropicTextContentSchema,
   AnthropicImageContentSchema,
   AnthropicToolUseContentSchema,
   AnthropicToolResultContentSchema,
+  AnthropicThinkingContentSchema,
+  AnthropicRedactedThinkingContentSchema,
+  z.object({ type: z.string() }).passthrough(),
 ]);
 
 const AnthropicMessageSchema = z.object({
-  role: z.enum(['user', 'assistant']),
+  role: z.enum(['user', 'assistant', 'system', 'developer']),
   content: z.union([z.string(), z.array(AnthropicContentBlockSchema)]),
-});
+}).passthrough();
 
 const AnthropicToolSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
   input_schema: z.record(z.unknown()).default({}),
-});
+}).passthrough();
 
 export const AnthropicMessagesRequestSchema = z.object({
   model: z.string().min(1),
   messages: z.array(AnthropicMessageSchema).min(1),
   max_tokens: z.number().int().positive().default(4096),
-  system: z.union([z.string(), z.array(AnthropicTextContentSchema)]).optional(),
+  system: z.union([z.string(), z.array(z.unknown())]).optional(),
   temperature: z.number().min(0).max(2).optional(),
   top_p: z.number().min(0).max(1).optional(),
   stream: z.boolean().optional().default(false),
@@ -66,7 +80,7 @@ export const AnthropicMessagesRequestSchema = z.object({
   tool_choice: z.unknown().optional(),
   stop_sequences: z.array(z.string()).optional(),
   metadata: z.record(z.unknown()).optional(),
-});
+}).passthrough();
 
 export type AnthropicMessagesRequest = z.infer<typeof AnthropicMessagesRequestSchema>;
 
@@ -104,7 +118,16 @@ export function translateAnthropicToOpenAI(rawBody: unknown): {
     if (typeof anthropicReq.system === 'string') {
       systemText = anthropicReq.system;
     } else if (Array.isArray(anthropicReq.system)) {
-      systemText = anthropicReq.system.map((block) => block.text).join('\n\n');
+      systemText = anthropicReq.system
+        .map((block) => {
+          if (typeof block === 'string') return block;
+          if (block && typeof block === 'object' && 'text' in block) {
+            return String((block as { text: unknown }).text ?? '');
+          }
+          return '';
+        })
+        .filter(Boolean)
+        .join('\n\n');
     }
     if (systemText.trim()) {
       openAiMessages.push({
@@ -116,43 +139,120 @@ export function translateAnthropicToOpenAI(rawBody: unknown): {
 
   // 2. Process conversation messages
   for (const msg of anthropicReq.messages) {
+    if (msg.role === 'system' || msg.role === 'developer') {
+      let sysContent = '';
+      if (typeof msg.content === 'string') {
+        sysContent = msg.content;
+      } else if (Array.isArray(msg.content)) {
+        sysContent = msg.content
+          .map((b) => {
+            if (typeof b === 'string') return b;
+            if (b && typeof b === 'object' && 'text' in b) {
+              return String((b as { text: unknown }).text ?? '');
+            }
+            return '';
+          })
+          .filter(Boolean)
+          .join('\n\n');
+      }
+      if (sysContent.trim()) {
+        openAiMessages.push({
+          role: 'system',
+          content: sysContent,
+        });
+      }
+      continue;
+    }
+
     if (typeof msg.content === 'string') {
       openAiMessages.push({
-        role: msg.role,
+        role: msg.role === 'assistant' ? 'assistant' : 'user',
         content: msg.content,
       });
       continue;
     }
 
     if (Array.isArray(msg.content)) {
-      if (msg.role === 'user') {
+      if (msg.role === 'assistant') {
+        const textParts: string[] = [];
+        const toolCalls: Array<{
+          id: string;
+          type: 'function';
+          function: { name: string; arguments: string };
+        }> = [];
+
+        for (const block of msg.content) {
+          if (block.type === 'text' && 'text' in block) {
+            textParts.push(String((block as { text: unknown }).text));
+          } else if (block.type === 'tool_use' && 'name' in block) {
+            const tu = block as { id: string; name: string; input?: Record<string, unknown> };
+            toolCalls.push({
+              id: tu.id,
+              type: 'function',
+              function: {
+                name: tu.name,
+                arguments: JSON.stringify(tu.input ?? {}),
+              },
+            });
+          }
+        }
+
+        const assistantMsg: Record<string, unknown> = {
+          role: 'assistant',
+          content: textParts.length > 0 ? textParts.join('\n') : null,
+        };
+        if (toolCalls.length > 0) {
+          assistantMsg['tool_calls'] = toolCalls;
+        }
+
+        openAiMessages.push(assistantMsg as unknown as ChatMessage);
+      } else {
+        // user or any other role
         const textParts: string[] = [];
         const contentArray: Array<Record<string, unknown>> = [];
         let hasImage = false;
 
         for (const block of msg.content) {
           if (block.type === 'tool_result') {
-            // In OpenAI, tool results are standalone messages with role: 'tool'
+            const tr = block as {
+              tool_use_id?: string;
+              content?: unknown;
+              is_error?: boolean;
+            };
             let resultText = '';
-            if (typeof block.content === 'string') {
-              resultText = block.content;
-            } else if (Array.isArray(block.content)) {
-              resultText = block.content.map((c) => c.text).join('\n');
+            if (typeof tr.content === 'string') {
+              resultText = tr.content;
+            } else if (Array.isArray(tr.content)) {
+              resultText = tr.content
+                .map((c) => {
+                  if (typeof c === 'string') return c;
+                  if (c && typeof c === 'object' && 'text' in c) {
+                    return String((c as { text: unknown }).text ?? '');
+                  }
+                  return JSON.stringify(c);
+                })
+                .join('\n');
+            } else if (tr.content !== undefined && tr.content !== null) {
+              resultText = JSON.stringify(tr.content);
             }
             openAiMessages.push({
               role: 'tool',
-              tool_call_id: block.tool_use_id,
+              tool_call_id: tr.tool_use_id ?? '',
               content: resultText,
             } as unknown as ChatMessage);
-          } else if (block.type === 'text') {
-            textParts.push(block.text);
-            contentArray.push({ type: 'text', text: block.text });
-          } else if (block.type === 'image') {
+          } else if (block.type === 'text' && 'text' in block) {
+            const textVal = String((block as { text: unknown }).text);
+            textParts.push(textVal);
+            contentArray.push({ type: 'text', text: textVal });
+          } else if (block.type === 'image' && 'source' in block) {
+            const imgBlock = block as {
+              source: { media_type: string; data: string };
+            };
             hasImage = true;
             contentArray.push({
               type: 'image_url',
               image_url: {
-                url: `data:${block.source.media_type};base64,${block.source.data}`,
+                url: `data:${imgBlock.source.media_type};base64,${imgBlock.source.data}`,
               },
             });
           }
@@ -169,38 +269,6 @@ export function translateAnthropicToOpenAI(rawBody: unknown): {
             content: textParts.join('\n'),
           });
         }
-      } else if (msg.role === 'assistant') {
-        const textParts: string[] = [];
-        const toolCalls: Array<{
-          id: string;
-          type: 'function';
-          function: { name: string; arguments: string };
-        }> = [];
-
-        for (const block of msg.content) {
-          if (block.type === 'text') {
-            textParts.push(block.text);
-          } else if (block.type === 'tool_use') {
-            toolCalls.push({
-              id: block.id,
-              type: 'function',
-              function: {
-                name: block.name,
-                arguments: JSON.stringify(block.input),
-              },
-            });
-          }
-        }
-
-        const assistantMsg: Record<string, unknown> = {
-          role: 'assistant',
-          content: textParts.length > 0 ? textParts.join('\n') : null,
-        };
-        if (toolCalls.length > 0) {
-          assistantMsg['tool_calls'] = toolCalls;
-        }
-
-        openAiMessages.push(assistantMsg as unknown as ChatMessage);
       }
     }
   }
