@@ -28,17 +28,25 @@ export async function authenticateGatewayKey(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<void> {
+  let rawKey: string | undefined;
   const authHeader = request.headers['authorization'];
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const xApiKey = request.headers['x-api-key'];
+
+  if (typeof xApiKey === 'string' && xApiKey.trim()) {
+    rawKey = xApiKey.trim();
+  } else if (authHeader && authHeader.startsWith('Bearer ')) {
+    rawKey = authHeader.slice(7).trim();
+  }
+
+  if (!rawKey) {
     throw new GatewayError({
       code: ErrorCode.INVALID_API_KEY,
       message:
-        "Missing or malformed Authorization header. Expected 'Bearer gw_<env>_<id>_<secret>'",
+        "Missing or malformed Authorization header. Expected 'Bearer gw_<env>_<id>_<secret>' or 'x-api-key: gw_<env>_<id>_<secret>'",
       status: 401,
     });
   }
 
-  const rawKey = authHeader.slice(7).trim();
   const config = getConfig();
 
   // 1. Parse & validate format + environment marker

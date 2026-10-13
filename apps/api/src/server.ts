@@ -133,6 +133,17 @@ export async function buildServer(opts?: { rateLimitMax?: number }) {
       return reply.sendFile('index.html');
     }
 
+    if (request.url.startsWith('/v1/messages')) {
+      void reply.header('anthropic-version', '2023-06-01');
+      return reply.status(404).send({
+        type: 'error',
+        error: {
+          type: 'not_found_error',
+          message: `${request.method} ${request.url} is not supported`,
+        },
+      });
+    }
+
     return reply.status(404).send({
       error: {
         message: `${request.method} ${request.url} is not supported`,

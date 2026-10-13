@@ -276,17 +276,37 @@ export function planRoute(
     // -----------------------------------------------------------------------
     // 3. Bare Model ID Resolution (§6.4)
     // -----------------------------------------------------------------------
-    const matchingModels = Array.from(snapshot.models.values()).filter(
+    let matchingModels = Array.from(snapshot.models.values()).filter(
       (m) => m.enabled && m.modelId === trimmed,
     );
 
     if (matchingModels.length === 0) {
+      const strippedDate = trimmed.replace(/-\d{8}$/, '');
+      if (strippedDate !== trimmed) {
+        matchingModels = Array.from(snapshot.models.values()).filter(
+          (m) => m.enabled && m.modelId === strippedDate,
+        );
+      }
+    }
+
+    if (matchingModels.length === 0) {
+      const comboName = snapshot.combos.has(trimmed)
+        ? trimmed
+        : snapshot.combos.has(trimmed.replace(/-\d{8}$/, ''))
+        ? trimmed.replace(/-\d{8}$/, '')
+        : null;
+
+      if (comboName) {
+        return planRoute(`combo/${comboName}`, request, snapshot, health, options);
+      }
+
       throw new GatewayError({
         code: ErrorCode.MODEL_NOT_FOUND,
         message: `Model '${trimmed}' not found`,
         status: 404,
       });
     }
+
 
     if (matchingModels.length > 1) {
       const canonicalNames = matchingModels.map((m) => `${m.provider}/${m.modelId}`);

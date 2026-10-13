@@ -21,7 +21,13 @@ import {
 import { defaultUsageBuffer } from '../../services/usage-buffer.js';
 import { defaultOrchestratorRegistry, isOrchestratorStrategy } from '../../services/orchestrator/registry.js';
 import { getSnapshotManager } from '../../snapshot/index.js';
-import { validateChatCompletionRequest } from './validation.js';
+import { validateChatCompletionRequest, type ValidatedChatRequest } from './validation.js';
+import {
+  translateAnthropicToOpenAI,
+  translateOpenAIToAnthropicResponse,
+  AnthropicSseTransformer,
+  formatAnthropicError,
+} from './anthropic-adapter.js';
 
 const UNSUPPORTED_ENDPOINTS = [
   '/v1/embeddings',
@@ -187,29 +193,33 @@ export async function v1Routes(fastify: FastifyInstance) {
     },
   );
 
-  // 5. POST /v1/chat/completions — streaming and non-streaming completions (§3.6, §3.7)
-  fastify.post(
-    '/v1/chat/completions',
-    { preHandler: authenticateGatewayKey },
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      const releaseSlot = defaultConcurrencyLimiter.acquire();
-      let slotReleased = false;
-      const releaseSlotWrapper = () => {
-        if (!slotReleased) {
-          slotReleased = true;
-          releaseSlot();
-        }
-      };
-      const startTime = Date.now();
-      let usageRecorded = false;
+  // 5. Shared inference request handler (OpenAI Chat Completions & Anthropic Messages)
+  async function handleInferenceRequest(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    options: {
+      validatedReq: ValidatedChatRequest;
+      ignoredFields: string[];
+      outputFormat: 'openai' | 'anthropic';
+      originalModel?: string;
+    },
+  ) {
+    const { validatedReq, ignoredFields, outputFormat, originalModel } = options;
+    const isAnthropic = outputFormat === 'anthropic';
+    const displayModel = originalModel ?? validatedReq.model;
+    const releaseSlot = defaultConcurrencyLimiter.acquire();
+    let slotReleased = false;
+    const releaseSlotWrapper = () => {
+      if (!slotReleased) {
+        slotReleased = true;
+        releaseSlot();
+      }
+    };
+    const startTime = Date.now();
+    let usageRecorded = false;
 
-      try {
-        // Validate request against contract (§6.14)
-        const { request: validatedReq, ignoredFields } = validateChatCompletionRequest(
-          request.body,
-        );
-
-        const snapshot = getSnapshotManager()?.getSnapshot();
+    try {
+      const snapshot = getSnapshotManager()?.getSnapshot();
         if (!snapshot) {
           throw new GatewayError({
             code: ErrorCode.CONFIG_UNAVAILABLE,
@@ -445,12 +455,34 @@ export async function v1Routes(fastify: FastifyInstance) {
                 reply.header('x-gateway-combo', routePlan.canonicalName);
                 reply.header('x-gateway-steps', String(orchResult.steps.length));
 
+                if (isAnthropic) {
+                  reply.raw.setHeader('anthropic-version', '2023-06-01');
+                  reply.header('anthropic-version', '2023-06-01');
+                }
+                const anthropicTransformer = isAnthropic
+                  ? new AnthropicSseTransformer(displayModel)
+                  : null;
+
+                const writeStreamChunk = (rawChunk: string | Uint8Array) => {
+                  if (reply.raw.writableEnded) return;
+                  const chunkStr =
+                    typeof rawChunk === 'string'
+                      ? rawChunk
+                      : Buffer.from(rawChunk).toString('utf-8');
+                  if (anthropicTransformer) {
+                    const evts = anthropicTransformer.transform(chunkStr);
+                    for (const e of evts) reply.raw.write(e);
+                  } else {
+                    reply.raw.write(rawChunk);
+                  }
+                };
+
                 reply.raw.on('close', () => {
                   streamOutcome.attemptController.abort();
                 });
 
                 if (!streamOutcome.firstChunk.done && streamOutcome.firstChunk.value) {
-                  reply.raw.write(streamOutcome.firstChunk.value);
+                  writeStreamChunk(streamOutcome.firstChunk.value);
                 }
 
                 const heartbeatTimer = setInterval(() => {
@@ -464,24 +496,40 @@ export async function v1Routes(fastify: FastifyInstance) {
                   while (!reply.raw.writableEnded) {
                     const nextItem = await streamOutcome.iterator.next();
                     if (nextItem.done) break;
-                    reply.raw.write(nextItem.value);
+                    writeStreamChunk(nextItem.value);
                   }
                 } catch (streamErr) {
                   if (!reply.raw.writableEnded) {
-                    reply.raw.write(
-                      `data: ${JSON.stringify({
-                        error: {
-                          message: (streamErr as Error).message || 'Upstream stream failed',
-                          type: 'upstream_error',
-                          code: ErrorCode.UPSTREAM_STREAM_ERROR,
-                        },
-                      })}\n\n`,
-                    );
-                    reply.raw.write('data: [DONE]\n\n');
+                    if (isAnthropic) {
+                      reply.raw.write(
+                        `event: error\ndata: ${JSON.stringify({
+                          type: 'error',
+                          error: {
+                            type: 'api_error',
+                            message: (streamErr as Error).message || 'Upstream stream failed',
+                          },
+                        })}\n\n`,
+                      );
+                    } else {
+                      reply.raw.write(
+                        `data: ${JSON.stringify({
+                          error: {
+                            message: (streamErr as Error).message || 'Upstream stream failed',
+                            type: 'upstream_error',
+                            code: ErrorCode.UPSTREAM_STREAM_ERROR,
+                          },
+                        })}\n\n`,
+                      );
+                      reply.raw.write('data: [DONE]\n\n');
+                    }
                   }
                 } finally {
                   clearInterval(heartbeatTimer);
                   streamOutcome.cleanup();
+                  if (anthropicTransformer && !reply.raw.writableEnded) {
+                    const endEvts = anthropicTransformer.finish();
+                    for (const e of endEvts) reply.raw.write(e);
+                  }
                   if (!reply.raw.writableEnded) {
                     reply.raw.end();
                   }
@@ -499,6 +547,15 @@ export async function v1Routes(fastify: FastifyInstance) {
               reply.header('x-gateway-steps', String(orchResult.steps.length));
               if (orchResult.status === 'partial_failure') {
                 reply.header('x-gateway-degraded', 'synthesis_failed');
+              }
+
+              if (isAnthropic) {
+                reply.header('anthropic-version', '2023-06-01');
+                const anthropicPayload = translateOpenAIToAnthropicResponse(
+                  orchResult.finalData as Record<string, unknown>,
+                  displayModel,
+                );
+                return await reply.status(200).send(anthropicPayload);
               }
 
               return await reply.status(200).send(orchResult.finalData);
@@ -689,6 +746,15 @@ export async function v1Routes(fastify: FastifyInstance) {
                 costCharge: finalCost !== null ? finalCost.toString() : null,
               });
 
+              if (isAnthropic) {
+                reply.header('anthropic-version', '2023-06-01');
+                const anthropicPayload = translateOpenAIToAnthropicResponse(
+                  outcome.data,
+                  displayModel,
+                );
+                return await reply.status(200).send(anthropicPayload);
+              }
+
               return await reply.status(200).send(outcome.data);
             }
 
@@ -789,6 +855,28 @@ export async function v1Routes(fastify: FastifyInstance) {
               reply.header('x-gateway-ignored-fields', ignoredFields.join(', '));
             }
 
+            if (isAnthropic) {
+              reply.raw.setHeader('anthropic-version', '2023-06-01');
+              reply.header('anthropic-version', '2023-06-01');
+            }
+            const anthropicTransformer = isAnthropic
+              ? new AnthropicSseTransformer(displayModel)
+              : null;
+
+            const writeStreamChunk = (rawChunk: string | Uint8Array) => {
+              if (reply.raw.writableEnded) return;
+              const chunkStr =
+                typeof rawChunk === 'string'
+                  ? rawChunk
+                  : Buffer.from(rawChunk).toString('utf-8');
+              if (anthropicTransformer) {
+                const evts = anthropicTransformer.transform(chunkStr);
+                for (const e of evts) reply.raw.write(e);
+              } else {
+                reply.raw.write(rawChunk);
+              }
+            };
+
             // Abort upstream if client disconnects
             reply.raw.on('close', () => {
               outcome.attemptController.abort();
@@ -796,7 +884,7 @@ export async function v1Routes(fastify: FastifyInstance) {
 
             // Write first chunk if available
             if (!outcome.firstChunk.done && outcome.firstChunk.value) {
-              reply.raw.write(outcome.firstChunk.value);
+              writeStreamChunk(outcome.firstChunk.value);
             }
 
             // Send heartbeat comment every 15s during stream gaps (§6.6)
@@ -811,25 +899,41 @@ export async function v1Routes(fastify: FastifyInstance) {
               while (!reply.raw.writableEnded) {
                 const nextItem = await outcome.iterator.next();
                 if (nextItem.done) break;
-                reply.raw.write(nextItem.value);
+                writeStreamChunk(nextItem.value);
               }
             } catch (streamErr) {
               // After commit, stream error is emitted as SSE error event followed by [DONE] (§6.6)
               if (!reply.raw.writableEnded) {
-                reply.raw.write(
-                  `data: ${JSON.stringify({
-                    error: {
-                      message: (streamErr as Error).message || 'Upstream stream failed',
-                      type: 'upstream_error',
-                      code: ErrorCode.UPSTREAM_STREAM_ERROR,
-                    },
-                  })}\n\n`,
-                );
-                reply.raw.write('data: [DONE]\n\n');
+                if (isAnthropic) {
+                  reply.raw.write(
+                    `event: error\ndata: ${JSON.stringify({
+                      type: 'error',
+                      error: {
+                        type: 'api_error',
+                        message: (streamErr as Error).message || 'Upstream stream failed',
+                      },
+                    })}\n\n`,
+                  );
+                } else {
+                  reply.raw.write(
+                    `data: ${JSON.stringify({
+                      error: {
+                        message: (streamErr as Error).message || 'Upstream stream failed',
+                        type: 'upstream_error',
+                        code: ErrorCode.UPSTREAM_STREAM_ERROR,
+                      },
+                    })}\n\n`,
+                  );
+                  reply.raw.write('data: [DONE]\n\n');
+                }
               }
             } finally {
               clearInterval(heartbeatTimer);
               outcome.cleanup();
+              if (anthropicTransformer && !reply.raw.writableEnded) {
+                const endEvts = anthropicTransformer.finish();
+                for (const e of endEvts) reply.raw.write(e);
+              }
               if (!reply.raw.writableEnded) {
                 reply.raw.end();
               }
@@ -998,10 +1102,47 @@ export async function v1Routes(fastify: FastifyInstance) {
             costCharge: null,
           });
         }
+        if (isAnthropic) {
+          const formatted = formatAnthropicError(err);
+          reply.header('anthropic-version', '2023-06-01');
+          return await reply.status(formatted.statusCode).send(formatted.payload);
+        }
         throw err;
       } finally {
         releaseSlotWrapper();
       }
+    }
+
+  // 5. POST /v1/chat/completions — streaming and non-streaming completions (§3.6, §3.7)
+  fastify.post(
+    '/v1/chat/completions',
+    { preHandler: authenticateGatewayKey },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { request: validatedReq, ignoredFields } = validateChatCompletionRequest(
+        request.body,
+      );
+      return await handleInferenceRequest(request, reply, {
+        validatedReq,
+        ignoredFields,
+        outputFormat: 'openai',
+      });
+    },
+  );
+
+  // 6. POST /v1/messages — Anthropic-compatible Messages API for Claude Code & Anthropic SDKs
+  fastify.post(
+    '/v1/messages',
+    { preHandler: authenticateGatewayKey },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { request: validatedReq, originalModel } = translateAnthropicToOpenAI(
+        request.body,
+      );
+      return await handleInferenceRequest(request, reply, {
+        validatedReq,
+        ignoredFields: [],
+        outputFormat: 'anthropic',
+        originalModel,
+      });
     },
   );
 

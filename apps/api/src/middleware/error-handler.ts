@@ -10,10 +10,16 @@ import fp from 'fastify-plugin';
 import { ErrorCode } from '@manifold/shared';
 import { GatewayError } from './gateway-error.js';
 import { logger } from '../observability/index.js';
+import { formatAnthropicError } from '../routes/v1/anthropic-adapter.js';
 
 async function errorHandlerPlugin(fastify: FastifyInstance) {
   fastify.setErrorHandler((error, request, reply) => {
     const requestId = request.id;
+    const isAnthropic = request.url.startsWith('/v1/messages');
+
+    if (isAnthropic) {
+      void reply.header('anthropic-version', '2023-06-01');
+    }
 
     // Handle GatewayError (our typed errors)
     if (error instanceof GatewayError) {
@@ -24,6 +30,11 @@ async function errorHandlerPlugin(fastify: FastifyInstance) {
 
       if (error.retryAfter !== null) {
         void reply.header('Retry-After', String(error.retryAfter));
+      }
+
+      if (isAnthropic) {
+        const { statusCode, payload } = formatAnthropicError(error);
+        return reply.status(statusCode).send(payload);
       }
 
       return reply.status(error.status).send(error.toResponseBody(requestId));
@@ -40,6 +51,16 @@ async function errorHandlerPlugin(fastify: FastifyInstance) {
         .map((v) => `${v.instancePath || '/'}: ${v.message ?? 'invalid'}`)
         .join('; ');
 
+      if (isAnthropic) {
+        return reply.status(400).send({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: `Validation error: ${message}`,
+          },
+        });
+      }
+
       return reply.status(400).send({
         error: {
           message: `Validation error: ${message}`,
@@ -53,6 +74,16 @@ async function errorHandlerPlugin(fastify: FastifyInstance) {
 
     // Handle request entity too large
     if (fastifyErr.statusCode === 413) {
+      if (isAnthropic) {
+        return reply.status(413).send({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: 'Request body too large',
+          },
+        });
+      }
+
       return reply.status(413).send({
         error: {
           message: 'Request body too large',
@@ -66,6 +97,16 @@ async function errorHandlerPlugin(fastify: FastifyInstance) {
 
     // Handle rate limiting from @fastify/rate-limit
     if (fastifyErr.statusCode === 429) {
+      if (isAnthropic) {
+        return reply.status(429).send({
+          type: 'error',
+          error: {
+            type: 'rate_limit_error',
+            message: 'Rate limit exceeded. Please slow down.',
+          },
+        });
+      }
+
       return reply.status(429).send({
         error: {
           message: 'Rate limit exceeded. Please slow down.',
@@ -90,6 +131,16 @@ async function errorHandlerPlugin(fastify: FastifyInstance) {
       },
       'Unhandled error',
     );
+
+    if (isAnthropic) {
+      return reply.status(500).send({
+        type: 'error',
+        error: {
+          type: 'api_error',
+          message: 'Internal server error',
+        },
+      });
+    }
 
     return reply.status(500).send({
       error: {
