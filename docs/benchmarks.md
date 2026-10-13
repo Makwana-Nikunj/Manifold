@@ -1,6 +1,6 @@
 # Performance Benchmark Report
 
-**Recorded:** 2026-10-13T06:59:06.817Z  
+**Recorded:** 2026-10-13T09:24:46.426Z  
 **Node.js Version:** v24.12.0  
 **Platform:** win32 x64 (11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz)  
 **Memory (Total):** 15.7 GB  
@@ -14,8 +14,8 @@
 |---|---|---|---|---|
 | **NFR-P1 (Gateway Overhead)** | Non-streaming p95 overhead (paired) | ≤ 20 ms | **0 ms** | ✅ PASS |
 | **NFR-P4 (TTFT Overhead)** | Streaming TTFT p95 overhead (paired) | ≤ 30 ms | **0 ms** | ✅ PASS |
-| **NFR-P2 (Memory Profile)** | Peak RSS memory during load | < 256 MB | **211.24 MB** | ✅ PASS |
-| **Event Loop Lag** | `monitorEventLoopDelay` p99 | < 50 ms | **37.68 ms** | ✅ PASS |
+| **NFR-P2 (Memory Profile)** | Peak RSS memory during load | < 256 MB | **204.14 MB** | ✅ PASS |
+| **Event Loop Lag** | `monitorEventLoopDelay` p99 | < 50 ms | **37.55 ms** | ✅ PASS |
 | **Overall Status** | Full Profile A–I Execution | Zero non-injected errors | **All Completed** | ✅ PASSED |
 
 ---
@@ -26,9 +26,9 @@
 
 | Concurrency | Direct p50 | Gateway p50 | Direct p95 | Gateway p95 | **Paired Overhead p95** |
 |---|---|---|---|---|---|
-| **1** | 103 ms | 1 ms | 116 ms | 4 ms | **0 ms** |
-| **10** | 116 ms | 7 ms | 118 ms | 10 ms | **0 ms** |
-| **20** | 113 ms | 17 ms | 115 ms | 19 ms | **0 ms** |
+| **1** | 103 ms | 2 ms | 110 ms | 2 ms | **0 ms** |
+| **10** | 107 ms | 10 ms | 112 ms | 11 ms | **0 ms** |
+| **20** | 119 ms | 18 ms | 123 ms | 20 ms | **0 ms** |
 
 ---
 
@@ -36,18 +36,18 @@
 
 ~2 KB body, streaming, 20 concurrent streams.
 
-- **TTFT Direct (p50 / p95 / p99):** 112 ms / 122 ms / 122 ms
-- **TTFT Gateway (p50 / p95 / p99):** 20 ms / 22 ms / 23 ms
+- **TTFT Direct (p50 / p95 / p99):** 110 ms / 111 ms / 111 ms
+- **TTFT Gateway (p50 / p95 / p99):** 14 ms / 17 ms / 17 ms
 - **TTFT Overhead (p50 / p95):** **0 ms** / **0 ms**
-- **Stream Total Duration (p50 / p95):** 20 ms / 22 ms
+- **Stream Total Duration (p50 / p95):** 14 ms / 17 ms
 
 ---
 
 ## 4. Profile C: Large Prompt (256 KB Body)
 
 - **Total Requests:** 8
-- **Latency (p50 / p95 / p99):** 17 ms / 17 ms / 17 ms
-- **Min / Max:** 7 ms / 17 ms
+- **Latency (p50 / p95 / p99):** 19 ms / 20 ms / 20 ms
+- **Min / Max:** 8 ms / 20 ms
 
 ---
 
@@ -64,7 +64,7 @@
 - **Simulated Primary Status:** 429 Rate Limited
 - **Attempts:** 8
 - **Successful Fallback Count:** 8
-- **Fallback Latency (p50 / p95):** 3 ms / 17 ms
+- **Fallback Latency (p50 / p95):** 3 ms / 11 ms
 
 ---
 
@@ -74,7 +74,7 @@
 - **Fan-out:** 3 concurrent candidates
 - **Requests:** 6
 - **Completed:** 6
-- **Latency (p50 / p95):** 3 ms / 5 ms
+- **Latency (p50 / p95):** 2 ms / 6 ms
 
 ---
 
@@ -83,7 +83,7 @@
 - **Workflow:** 2–3 Candidates Fan-out + Anonymized Synthesizer Step
 - **Requests:** 4
 - **Completed:** 4
-- **Latency (p50 / p95):** 3 ms / 4 ms
+- **Latency (p50 / p95):** 3 ms / 5 ms
 
 ---
 
@@ -100,15 +100,15 @@
 
 - **Requests:** 12 (concurrency: 3)
 - **Completed:** 12
-- **Latency (p50 / p95):** 4 ms / 5 ms
+- **Latency (p50 / p95):** 4 ms / 4 ms
 - **Traffic Distribution:** {"fake-upstream":12}
 
 ---
 
 ## 11. Memory & Event Loop Telemetry
 
-- **Initial RSS:** 166.79 MB
-- **Peak RSS:** 211.24 MB
-- **Final RSS:** 211.24 MB
+- **Initial RSS:** 154.46 MB
+- **Peak RSS:** 204.14 MB
+- **Final RSS:** 204.14 MB
 - **Monotonic Growth Detected:** No (Stable)
-- **Event Loop Lag Mean / p95 / p99:** 25.4 ms / 32.37 ms / 37.68 ms
+- **Event Loop Lag Mean / p95 / p99:** 23.37 ms / 29.98 ms / 37.55 ms

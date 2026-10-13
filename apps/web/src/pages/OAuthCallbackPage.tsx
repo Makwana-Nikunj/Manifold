@@ -11,8 +11,14 @@ export function OAuthCallbackPage({ onSuccess, onCancel }: OAuthCallbackPageProp
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [resultData, setResultData] = useState<{ accountId: string; maskedIdentity: string } | null>(null);
+  const attemptedRef = React.useRef(false);
+  const onSuccessRef = React.useRef(onSuccess);
+  onSuccessRef.current = onSuccess;
 
   useEffect(() => {
+    if (attemptedRef.current) return;
+    attemptedRef.current = true;
+
     const params = new URLSearchParams(window.location.search);
     const code = params.get('code');
     const state = params.get('state');
@@ -47,7 +53,7 @@ export function OAuthCallbackPage({ onSuccess, onCancel }: OAuthCallbackPageProp
         window.history.replaceState({}, document.title, window.location.pathname.replace(/\/oauth\/callback.*$/, ''));
         setTimeout(() => {
           if (active) {
-            onSuccess({ accountId: res.accountId, maskedIdentity: res.maskedIdentity });
+            onSuccessRef.current({ accountId: res.accountId, maskedIdentity: res.maskedIdentity });
           }
         }, 1500);
       } catch (err: unknown) {
@@ -63,7 +69,7 @@ export function OAuthCallbackPage({ onSuccess, onCancel }: OAuthCallbackPageProp
     return () => {
       active = false;
     };
-  }, [onSuccess]);
+  }, []);
 
   return (
     <div style={{ maxWidth: 540, margin: '80px auto', padding: '32px', textAlign: 'center' }}>

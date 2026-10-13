@@ -1119,7 +1119,7 @@ export const PRESETS: Record<string, ProviderPreset> = {
     id: 'antigravity',
     displayName: 'Google Antigravity',
     name: 'Antigravity CLI (Google OAuth)',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     authHeader: 'bearer',
     category: 'oauth',
     authType: 'oauth2_pkce',

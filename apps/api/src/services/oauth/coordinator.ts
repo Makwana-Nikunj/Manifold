@@ -11,7 +11,7 @@ import type { SnapshotManager } from '../../snapshot/manager.js';
 import { serializeOAuthCredentials } from '../credentials/oauth-strategy.js';
 import { DevicePollerRegistry } from './device-poller.js';
 import { OAuthError } from './errors.js';
-import { FlowStore } from './flow-store.js';
+import { FlowStore, hashState } from './flow-store.js';
 import type { OAuthDriver, OAuthTokens } from './types.js';
 
 export function computeOAuthSubjectHash(preset: string, subject: string): string {
@@ -223,7 +223,29 @@ export class OAuthCoordinator {
       throw new OAuthError('oauth_disabled', 'OAuth providers are currently disabled');
     }
 
-    // 1. Atomically consume the flow (Rule R-58, single-use, verified session)
+    // 1. Idempotency check: if already connected for this state and session (e.g. duplicate frontend request or StrictMode)
+    const stateHash = hashState(params.state);
+    const existingFlow = await this.flowStore.getFlowByStateHash(stateHash, params.sessionId);
+    if (existingFlow && existingFlow.status === 'connected' && existingFlow.accountId) {
+      const [existingAccount] = await this.db
+        .select()
+        .from(providerAccounts)
+        .where(eq(providerAccounts.id, existingFlow.accountId));
+      if (existingAccount) {
+        logger.info(
+          { flowId: existingFlow.id, accountId: existingFlow.accountId },
+          'OAuth PKCE flow already connected; returning idempotent result',
+        );
+        return {
+          flowId: existingFlow.id,
+          status: 'connected',
+          accountId: existingFlow.accountId,
+          maskedIdentity: existingAccount.maskedIdentity ?? 'Connected account',
+        };
+      }
+    }
+
+    // 2. Atomically consume the flow (Rule R-58, single-use, verified session)
     const { flow, verifier } = await this.flowStore.consumePkceFlow({
       state: params.state,
       sessionId: params.sessionId,

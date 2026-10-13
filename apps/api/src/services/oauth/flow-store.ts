@@ -210,6 +210,16 @@ export class FlowStore {
 
     return flow;
   }
+  /**
+   * Look up a flow by its state hash and session ID.
+   */
+  async getFlowByStateHash(stateHash: string, sessionId: string): Promise<OAuthFlow | null> {
+    const [flow] = await this.db
+      .select()
+      .from(oauthFlows)
+      .where(and(eq(oauthFlows.stateHash, stateHash), eq(oauthFlows.sessionId, sessionId)));
+    return flow ?? null;
+  }
 
   /**
    * Cancel a pending flow.

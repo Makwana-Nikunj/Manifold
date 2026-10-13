@@ -59,7 +59,10 @@ export class AntigravityDriver implements OAuthDriver {
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', this.clientId);
     url.searchParams.set('redirect_uri', p.redirectUri);
-    url.searchParams.set('scope', 'openid email profile https://www.googleapis.com/auth/cloud-platform');
+    url.searchParams.set(
+      'scope',
+      'openid email profile https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/generative-language.tuning',
+    );
     url.searchParams.set('access_type', 'offline');
     url.searchParams.set('prompt', 'consent');
     url.searchParams.set('state', p.state);
