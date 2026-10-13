@@ -38,7 +38,16 @@ function handleOAuthError(err: unknown, reply: FastifyReply) {
     });
   }
 
-  const message = (err as Error).message ?? 'Unknown OAuth error';
+  const errObj = err as Error & { cause?: Error & { code?: string; hostname?: string; message?: string } };
+  let message = errObj.message ?? 'Unknown OAuth error';
+  if (errObj.cause?.code === 'ENOTFOUND' && errObj.cause.hostname) {
+    message = `Cannot resolve provider host '${errObj.cause.hostname}'. Please check provider configuration or set its environment URL.`;
+  } else if (errObj.cause?.message) {
+    message += ` (${errObj.cause.message})`;
+  } else if (errObj.cause?.code) {
+    message += ` (${errObj.cause.code}${errObj.cause.hostname ? `: ${errObj.cause.hostname}` : ''})`;
+  }
+
   logger.error({ err }, 'Unexpected OAuth route error');
   return reply.status(502).send({
     error: {
