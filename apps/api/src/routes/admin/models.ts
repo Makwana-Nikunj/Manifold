@@ -16,6 +16,10 @@ import crypto from 'node:crypto';
 import { extractAccountApiKey } from '../../services/credentials/oauth-strategy.js';
 import { defaultUsageBuffer } from '../../services/usage-buffer.js';
 import { getSnapshotManager } from '../../snapshot/index.js';
+import {
+  ensureAntigravityProjectAssigned,
+  persistDiscoveredAntigravityProjectId,
+} from '../../services/oauth/drivers/antigravity-onboarding.js';
 
 export async function adminModelRoutes(fastify: FastifyInstance) {
   // 1. GET /api/admin/models
@@ -427,8 +431,12 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
 
         const preset = getPreset(model.provider);
         const rawApiKey = extractAccountApiKey(secret.unwrap());
-        const targetUrl = `${preset.baseUrl.replace(/\/$/, '')}/chat/completions`;
-
+        let targetUrl = `${preset.baseUrl.replace(/\/$/, '')}/chat/completions`;
+        let dispatchBody: Record<string, unknown> = {
+          model: model.modelId,
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 1,
+        };
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           Accept: 'application/json',
@@ -439,6 +447,57 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
           headers['Authorization'] = `Bearer ${rawApiKey}`;
         }
 
+        if (model.provider === 'antigravity') {
+          let projectId: string | null = null;
+          try {
+            const parsedSecret = JSON.parse(secret.unwrap());
+            if (parsedSecret.providerData?.projectId) {
+              projectId = parsedSecret.providerData.projectId;
+            }
+          } catch {}
+          if (!projectId && account.oauthMeta && typeof account.oauthMeta === 'object') {
+            const meta = account.oauthMeta as Record<string, unknown>;
+            const inner = meta['metadata'] as Record<string, unknown> | undefined;
+            if (inner?.['projectId']) {
+              projectId = inner['projectId'] as string;
+            }
+          }
+
+          // Auto-discover missing projectId if access token available
+          if (!projectId && rawApiKey) {
+            try {
+              const bootstrap = await ensureAntigravityProjectAssigned(
+                rawApiKey,
+                AbortSignal.timeout(8000),
+              );
+              if (bootstrap.projectId) {
+                projectId = bootstrap.projectId;
+                void persistDiscoveredAntigravityProjectId(account.id, projectId).catch(() => {});
+              }
+            } catch {}
+          }
+
+          if (!projectId) {
+            projectId = process.env['GOOGLE_CLOUD_PROJECT'] || 'manifold-ai-511508';
+          }
+
+          const modelClean = model.modelId.includes('/')
+            ? model.modelId.slice(model.modelId.indexOf('/') + 1)
+            : model.modelId;
+
+          targetUrl = 'https://cloudcode-pa.googleapis.com/v1internal:generateContent';
+          headers['User-Agent'] = 'antigravity';
+          headers['X-Goog-Api-Client'] = 'google-api-nodejs-client/8.0.0';
+          dispatchBody = {
+            project: projectId,
+            model: modelClean,
+            request: {
+              contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+              generationConfig: { maxOutputTokens: 1 },
+            },
+          };
+        }
+
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 12000);
         const start = Date.now();
@@ -447,11 +506,7 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
           const response = await undiciRequest(targetUrl, {
             method: 'POST',
             headers,
-            body: JSON.stringify({
-              model: model.modelId,
-              messages: [{ role: 'user', content: 'hi' }],
-              max_tokens: 1,
-            }),
+            body: JSON.stringify(dispatchBody),
             signal: controller.signal,
           });
           clearTimeout(timer);

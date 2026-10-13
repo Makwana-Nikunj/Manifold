@@ -3,6 +3,10 @@ import { Secret } from '@manifold/shared';
 import { OAuthError } from '../errors.js';
 import type { OAuthDriver, OAuthTokens } from '../types.js';
 import { maskEmail } from './fake-oauth.js';
+import {
+  ensureAntigravityProjectAssigned,
+  onboardUser,
+} from './antigravity-onboarding.js';
 
 const GoogleTokenResponseSchema = z.object({
   access_token: z.string().min(1).optional(),
@@ -24,7 +28,7 @@ export interface AntigravityDriverOptions {
 
 /**
  * Driver for Google Antigravity CLI (antigravity / agy) PKCE OAuth flow
- * per Template C of Oauth-Complete-Guide.md
+ * Reconstructed from OmniRoute release/v3.8.52 (Google OAuth + Cloud Code Assist onboarding)
  */
 export class AntigravityDriver implements OAuthDriver {
   private authorizeUrl: string;
@@ -44,14 +48,15 @@ export class AntigravityDriver implements OAuthDriver {
     this.clientId =
       options?.clientId ??
       process.env['ANTIGRAVITY_OAUTH_CLIENT_ID'] ??
+      process.env['GOOGLE_OAUTH_CLIENT_ID'] ??
+      process.env['GOOGLE_ANTIGRAVITY_CLIENT_ID'] ??
       process.env['GOOGLE_CLIENT_ID'] ??
-      process.env['GEMINI_OAUTH_CLIENT_ID'] ??
       'antigravity-client-id';
     this.clientSecret =
       options?.clientSecret ??
       process.env['ANTIGRAVITY_OAUTH_CLIENT_SECRET'] ??
-      process.env['GOOGLE_CLIENT_SECRET'] ??
-      process.env['GEMINI_OAUTH_CLIENT_SECRET'];
+      process.env['GOOGLE_OAUTH_CLIENT_SECRET'] ??
+      process.env['GOOGLE_CLIENT_SECRET'];
   }
 
   buildAuthorizationUrl(p: { state: string; challenge: string; redirectUri: string }): string {
@@ -61,7 +66,7 @@ export class AntigravityDriver implements OAuthDriver {
     url.searchParams.set('redirect_uri', p.redirectUri);
     url.searchParams.set(
       'scope',
-      'openid email profile https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/generative-language.tuning',
+      'openid email profile https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/cloudcode',
     );
     url.searchParams.set('access_type', 'offline');
     url.searchParams.set('prompt', 'consent');
@@ -84,8 +89,9 @@ export class AntigravityDriver implements OAuthDriver {
       redirect_uri: p.redirectUri,
       client_id: this.clientId,
     };
-    if (this.clientSecret) {
-      body['client_secret'] = this.clientSecret;
+    // Avoid sending empty client_secret
+    if (this.clientSecret && this.clientSecret.trim().length > 0) {
+      body['client_secret'] = this.clientSecret.trim();
     }
 
     const res = await fetch(this.tokenUrl, {
@@ -123,13 +129,51 @@ export class AntigravityDriver implements OAuthDriver {
     const expiresInS = data.expires_in ?? data.expiresIn;
     const expiresAt = expiresInS ? Date.now() + expiresInS * 1000 : null;
 
+    // OmniRoute 5-step automatic flow:
+    // refresh -> loadCodeAssist -> onboardUser -> retry loadCodeAssist -> save to DB
+    // Fixed: bounded 8s inline attempt when empty, fire-and-forget when existing
+    let projectId: string | null = null;
+    let requiresManualProject = false;
+
+    try {
+      const bootstrap = await ensureAntigravityProjectAssigned(
+        accessStr,
+        AbortSignal.timeout(8000),
+      );
+      if (bootstrap.projectId) {
+        projectId = bootstrap.projectId;
+      } else if (bootstrap.requiresManualProject) {
+        requiresManualProject = true;
+      }
+    } catch {
+      // Graceful degradation: non-fatal, can retry or use manual project
+    }
+
+    if (!projectId && process.env['GOOGLE_CLOUD_PROJECT']) {
+      projectId = process.env['GOOGLE_CLOUD_PROJECT'];
+    }
+
+    const providerData: Record<string, unknown> = {};
+    if (projectId) {
+      providerData['projectId'] = projectId;
+    }
+    if (requiresManualProject) {
+      providerData['requiresManualProject'] = true;
+    }
+
     return {
       accessToken: new Secret(accessStr),
       refreshToken: refreshStr ? new Secret(refreshStr) : null,
       expiresAt,
-      scopes: ['openid', 'email', 'profile'],
+      scopes: [
+        'openid',
+        'email',
+        'profile',
+        'https://www.googleapis.com/auth/cloud-platform',
+        'https://www.googleapis.com/auth/cloudcode',
+      ],
       tokenType: 'bearer',
-      providerData: {},
+      providerData,
     };
   }
 
@@ -143,8 +187,8 @@ export class AntigravityDriver implements OAuthDriver {
       refresh_token: p.tokens.refreshToken.unwrap(),
       client_id: this.clientId,
     };
-    if (this.clientSecret) {
-      body['client_secret'] = this.clientSecret;
+    if (this.clientSecret && this.clientSecret.trim().length > 0) {
+      body['client_secret'] = this.clientSecret.trim();
     }
 
     const res = await fetch(this.tokenUrl, {
@@ -182,6 +226,12 @@ export class AntigravityDriver implements OAuthDriver {
     const expiresInS = data.expires_in ?? data.expiresIn;
     const expiresAt = expiresInS ? Date.now() + expiresInS * 1000 : null;
 
+    // Fire-and-forget onboarding check if account already had a project
+    const existingProjectId = (p.tokens.providerData?.['projectId'] as string) || null;
+    if (existingProjectId) {
+      void onboardUser(newAccessStr, 'legacy-tier').catch(() => {});
+    }
+
     return {
       accessToken: new Secret(newAccessStr),
       refreshToken: newRefreshStr ? new Secret(newRefreshStr) : p.tokens.refreshToken,
@@ -197,6 +247,9 @@ export class AntigravityDriver implements OAuthDriver {
     masked: string;
     metadata?: Record<string, unknown>;
   }> {
+    const projectId = (p.tokens.providerData?.['projectId'] as string) || null;
+    const requiresManualProject = Boolean(p.tokens.providerData?.['requiresManualProject']);
+
     try {
       const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${p.tokens.accessToken.unwrap()}` },
@@ -209,7 +262,12 @@ export class AntigravityDriver implements OAuthDriver {
         return {
           subject: sub,
           masked: email ? maskEmail(email) : `${sub.slice(0, 6)}...`,
-          metadata: { email: email ?? null, name: json['name'] ?? null },
+          metadata: {
+            email: email ?? null,
+            name: json['name'] ?? null,
+            projectId,
+            requires_manual_project: requiresManualProject,
+          },
         };
       }
     } catch {
@@ -219,7 +277,11 @@ export class AntigravityDriver implements OAuthDriver {
     return {
       subject: 'antigravity_default_user',
       masked: 'agy@google.com',
-      metadata: p.tokens.providerData,
+      metadata: {
+        ...p.tokens.providerData,
+        projectId,
+        requires_manual_project: requiresManualProject,
+      },
     };
   }
 }

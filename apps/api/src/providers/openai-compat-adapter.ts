@@ -7,6 +7,11 @@ import type {
   ProviderPreset,
   UpstreamResult,
 } from './types.js';
+import { extractAccountApiKey } from '../services/credentials/oauth-strategy.js';
+import {
+  ensureAntigravityProjectAssigned,
+  persistDiscoveredAntigravityProjectId,
+} from '../services/oauth/drivers/antigravity-onboarding.js';
 
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MB
 const PREAMBLE_MAX_EVENTS = 8;
@@ -131,20 +136,78 @@ export class OpenAICompatAdapter implements ProviderAdapter {
       Accept: req.stream ? 'text/event-stream' : 'application/json',
     };
 
-    const rawApiKey = ctx.apiKey.unwrap();
+    const rawSecretStr = ctx.apiKey.unwrap();
+    const rawApiKey = extractAccountApiKey(rawSecretStr);
     if (preset.authHeader === 'x-api-key') {
       headers['x-api-key'] = rawApiKey;
     } else {
       headers['Authorization'] = `Bearer ${rawApiKey}`;
     }
 
-    const targetUrl = `${preset.baseUrl.replace(/\/$/, '')}/chat/completions`;
+    let targetUrl = `${preset.baseUrl.replace(/\/$/, '')}/chat/completions`;
+    let dispatchBody: Record<string, unknown> = outboundBody;
+
+    if (servingProvider === 'antigravity') {
+      headers['User-Agent'] = 'antigravity';
+      headers['X-Goog-Api-Client'] = 'google-api-nodejs-client/8.0.0';
+
+      let projectId: string | null = null;
+      try {
+        const parsed = JSON.parse(rawSecretStr);
+        if (parsed.providerData?.projectId) {
+          projectId = parsed.providerData.projectId as string;
+        }
+      } catch {}
+
+      if (!projectId && rawApiKey) {
+        try {
+          const bootstrap = await ensureAntigravityProjectAssigned(
+            rawApiKey,
+            AbortSignal.timeout(8000),
+          );
+          if (bootstrap.projectId) {
+            projectId = bootstrap.projectId;
+            if (ctx.accountId) {
+              void persistDiscoveredAntigravityProjectId(ctx.accountId, projectId).catch(() => {});
+            }
+          }
+        } catch {}
+      }
+
+      if (!projectId) {
+        projectId = process.env['GOOGLE_CLOUD_PROJECT'] || 'manifold-ai-511508';
+      }
+
+      const convertedContents = Array.isArray(outboundBody['messages'])
+        ? (outboundBody['messages'] as Array<{ role: string; content?: unknown }>).map((m) => ({
+            role: m.role === 'assistant' || m.role === 'model' ? 'model' : 'user',
+            parts: [{ text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '') }],
+          }))
+        : [];
+
+      targetUrl = req.stream
+        ? 'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse'
+        : 'https://cloudcode-pa.googleapis.com/v1internal:generateContent';
+
+      dispatchBody = {
+        project: projectId,
+        model: servingModel,
+        request: {
+          contents: convertedContents,
+          generationConfig: {
+            temperature: typeof req.temperature === 'number' ? req.temperature : undefined,
+            maxOutputTokens: typeof req.max_tokens === 'number' ? req.max_tokens : undefined,
+            topP: typeof req.top_p === 'number' ? req.top_p : undefined,
+          },
+        },
+      };
+    }
 
     // 3. Dispatch HTTP request with undici
     const response = await undiciRequest(targetUrl, {
       method: 'POST',
       headers,
-      body: JSON.stringify(outboundBody),
+      body: JSON.stringify(dispatchBody),
       signal: ctx.signal,
     });
 
@@ -181,6 +244,38 @@ export class OpenAICompatAdapter implements ProviderAdapter {
           rawText,
           isErrorPayload: true,
         });
+      }
+
+      if (servingProvider === 'antigravity' && parsed['response']) {
+        const responseData = parsed['response'] as Record<string, unknown>;
+        const candidates = (responseData['candidates'] as Array<Record<string, unknown>>) || [];
+        const firstCandidate = candidates[0];
+        const contentObj = firstCandidate?.['content'] as Record<string, unknown> | undefined;
+        const parts = (contentObj?.['parts'] as Array<Record<string, unknown>>) || [];
+        const candidateText = parts.map((p) => (p['text'] as string) || '').join('');
+        const usageMetadata = responseData['usageMetadata'] as Record<string, unknown> | undefined;
+
+        parsed = {
+          id: `chatcmpl-${crypto.randomUUID()}`,
+          object: 'chat.completion',
+          created: Math.floor(Date.now() / 1000),
+          model: servingModel,
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: candidateText,
+              },
+              finish_reason: firstCandidate?.['finishReason'] === 'STOP' ? 'stop' : 'stop',
+            },
+          ],
+          usage: {
+            prompt_tokens: (usageMetadata?.['promptTokenCount'] as number) || 1,
+            completion_tokens: (usageMetadata?.['candidatesTokenCount'] as number) || 1,
+            total_tokens: (usageMetadata?.['totalTokenCount'] as number) || 2,
+          },
+        };
       }
 
       if (parsed['model'] !== undefined) {
@@ -238,7 +333,7 @@ export class OpenAICompatAdapter implements ProviderAdapter {
 
       let eventEndIdx: number;
       while ((eventEndIdx = buffer.indexOf('\n\n')) !== -1) {
-        const rawEvent = buffer.slice(0, eventEndIdx);
+        let rawEvent = buffer.slice(0, eventEndIdx);
         buffer = buffer.slice(eventEndIdx + 2);
 
         const trimmed = rawEvent.trim();
@@ -271,7 +366,7 @@ export class OpenAICompatAdapter implements ProviderAdapter {
           continue;
         }
 
-        const dataContent = dataLines.join('\n');
+        let dataContent = dataLines.join('\n');
 
         // End of stream marker
         if (dataContent === '[DONE]') {
@@ -283,6 +378,36 @@ export class OpenAICompatAdapter implements ProviderAdapter {
           }
           yield 'data: [DONE]\n\n';
           return;
+        }
+
+        if (_servingProvider === 'antigravity' && (dataContent.includes('"response"') || dataContent.includes('"candidates"'))) {
+          try {
+            const raw = JSON.parse(dataContent) as Record<string, unknown>;
+            const resp = (raw['response'] as Record<string, unknown> | undefined) ?? raw;
+            const candidates = resp?.['candidates'] as Array<Record<string, unknown>> | undefined;
+            if (candidates && candidates.length > 0) {
+              const c = candidates[0];
+              const contentObj = c?.['content'] as Record<string, unknown> | undefined;
+              const parts = (contentObj?.['parts'] as Array<Record<string, unknown>>) || [];
+              const text = parts.map((p) => (p['text'] as string) || '').join('');
+              const finishReason = c?.['finishReason'] === 'STOP' ? 'stop' : (c?.['finishReason'] ? String(c['finishReason']).toLowerCase() : null);
+              const normalized = {
+                id: `chatcmpl-${crypto.randomUUID()}`,
+                object: 'chat.completion.chunk',
+                created: Math.floor(Date.now() / 1000),
+                model: _servingModel,
+                choices: [
+                  {
+                    index: 0,
+                    delta: { content: text },
+                    finish_reason: finishReason,
+                  },
+                ],
+              };
+              dataContent = JSON.stringify(normalized);
+              rawEvent = `data: ${dataContent}`;
+            }
+          } catch {}
         }
 
         let parsedPayload: SseChunkPayload | null = null;
