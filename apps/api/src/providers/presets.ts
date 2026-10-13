@@ -1156,7 +1156,6 @@ export const PRESETS: Record<string, ProviderPreset> = {
         'email',
         'profile',
         'https://www.googleapis.com/auth/cloud-platform',
-        'https://www.googleapis.com/auth/cloudcode',
       ],
       clientAuth: 'none',
       redirectPath: '/dashboard/oauth/callback',
