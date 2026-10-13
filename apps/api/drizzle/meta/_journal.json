@@ -15,6 +15,20 @@
       "when": 1791734323114,
       "tag": "0001_white_longshot",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791750000000,
+      "tag": "0002_provider_ui_spec",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1791760000000,
+      "tag": "0003_oauth_plan_v2",
+      "breakpoints": true
     }
   ]
 }

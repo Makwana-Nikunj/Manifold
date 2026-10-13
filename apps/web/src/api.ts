@@ -6,6 +6,7 @@ import type {
   HealthStatus,
   ProviderAccount,
   ProviderPreset,
+  ProvidersSummaryResponse,
   SystemSettings,
   UsageEvent,
   UsageStep,
@@ -38,6 +39,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     ...options,
     headers,
     credentials: 'include',
+    cache: 'no-store',
   });
 
   if (!res.ok) {
@@ -87,9 +89,13 @@ export const api = {
     return request('/health/ready');
   },
 
-  // Presets
+  // Presets & Summary
   async getPresets(): Promise<ProviderPreset[]> {
     return request('/api/admin/provider-presets');
+  },
+
+  async getProvidersSummary(): Promise<ProvidersSummaryResponse> {
+    return request('/api/admin/providers/summary');
   },
 
   // Providers
@@ -100,9 +106,11 @@ export const api = {
   async createProvider(data: {
     provider: string;
     label: string;
-    apiKey: string;
+    apiKey?: string;
+    authType?: string;
     priority?: number;
     enabled?: boolean;
+    maskedIdentity?: string;
   }): Promise<ProviderAccount> {
     return request('/api/admin/providers', {
       method: 'POST',
@@ -118,6 +126,7 @@ export const api = {
       priority?: number;
       enabled?: boolean;
       status?: string;
+      maskedIdentity?: string;
     },
   ): Promise<ProviderAccount> {
     return request(`/api/admin/providers/${id}`, {
@@ -130,14 +139,180 @@ export const api = {
     await request(`/api/admin/providers/${id}`, { method: 'DELETE' });
   },
 
+  async reorderAccounts(preset: string, accountIds: string[]): Promise<ProviderAccount[]> {
+    return request(`/api/admin/providers/${preset}/accounts/order`, {
+      method: 'PUT',
+      body: JSON.stringify({ accountIds }),
+    });
+  },
+
+  async bulkAccountsAction(
+    action: 'enable' | 'disable' | 'retest' | 'delete',
+    accountIds: string[],
+  ): Promise<{ status: string; affectedCount: number }> {
+    return request('/api/admin/accounts/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ action, accountIds }),
+    });
+  },
+
   async testProvider(id: string): Promise<{ status: string; latencyMs: number; error?: string }> {
     return request(`/api/admin/providers/${id}/test`, { method: 'POST' });
+  },
+
+  async testAllProviders(params?: {
+    category?: string;
+    providerIds?: string[];
+  }): Promise<{ runId: string; total: number; status: string }> {
+    return request('/api/admin/providers/test-all', {
+      method: 'POST',
+      body: JSON.stringify(params || {}),
+    });
+  },
+
+  async getTestRun(id: string): Promise<{
+    id: string;
+    status: 'running' | 'completed' | 'cancelled';
+    total: number;
+    completed: number;
+    results: Record<string, { id: string; provider: string; accountId: string; status: string; statusCode?: number; latencyMs?: number; error?: string }>;
+  }> {
+    return request(`/api/admin/providers/test-runs/${id}`);
+  },
+
+  async cancelTestRun(id: string): Promise<{ status: string; id: string }> {
+    return request(`/api/admin/providers/test-runs/${id}`, { method: 'DELETE' });
+  },
+
+  async getProviderSettings(preset: string): Promise<{
+    provider: string;
+    autoFetchModels: boolean;
+    autoSyncModels: boolean;
+    autoHideFailedModels: boolean;
+    noticeAck: Record<string, boolean> | null;
+  }> {
+    return request(`/api/admin/providers/${preset}/settings`);
+  },
+
+  async updateProviderSettings(
+    preset: string,
+    data: {
+      autoFetchModels?: boolean;
+      autoSyncModels?: boolean;
+      autoHideFailedModels?: boolean;
+      noticeAck?: Record<string, boolean> | null;
+    },
+  ): Promise<{
+    provider: string;
+    autoFetchModels: boolean;
+    autoSyncModels: boolean;
+    autoHideFailedModels: boolean;
+    noticeAck: Record<string, boolean> | null;
+  }> {
+    return request(`/api/admin/providers/${preset}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async importProviderModels(
+    preset: string,
+    apply?: boolean,
+    selectedModels?: string[],
+  ): Promise<{
+    previewOnly: boolean;
+    provider: string;
+    discoveredTotal: number;
+    newModels: string[];
+    existingModels: string[];
+    missingFromRemote: string[];
+    applied: boolean;
+  }> {
+    return request(`/api/admin/providers/${preset}/models/import`, {
+      method: 'POST',
+      body: JSON.stringify({ apply, selectedModels }),
+    });
   },
 
   async refreshProviderModels(
     id: string,
   ): Promise<{ status: string; discoveredCount: number; models: string[] }> {
     return request(`/api/admin/providers/${id}/refresh-models`, { method: 'POST' });
+  },
+
+  // Model Search & Custom Models
+  async searchModels(q: string): Promise<{
+    query: string;
+    models: Array<{
+      id: string;
+      provider: string;
+      modelId: string;
+      displayName: string;
+      source: string;
+      capabilities: any;
+      priceInputPerMtok?: number | null;
+      priceOutputPerMtok?: number | null;
+      enabled: boolean;
+      visible?: boolean;
+    }>;
+    matchingProviders: string[];
+  }> {
+    return request(`/api/admin/models/search?q=${encodeURIComponent(q)}`);
+  },
+
+  async createCustomModel(data: {
+    provider: string;
+    modelId: string;
+    displayName?: string;
+    apiFormat?: string;
+    endpoints?: Array<'chat' | 'embeddings'>;
+    vision?: boolean;
+    contextLimit?: number;
+    maxOutputTokens?: number;
+  }): Promise<GatewayModel> {
+    return request('/api/admin/models/custom', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async testModel(
+    modelOrProvider: string,
+    modelId?: string,
+  ): Promise<{ status: string; modelId: string; testedAt: string; latencyMs?: number; error?: string }> {
+    let p = modelOrProvider;
+    let m = modelId;
+    if (!m && modelOrProvider.includes('/')) {
+      const parts = modelOrProvider.split('/');
+      p = parts[0] || modelOrProvider;
+      m = parts.slice(1).join('/');
+    }
+    return request(`/api/admin/models/${encodeURIComponent(p)}/${encodeURIComponent(m || '')}/test`, { method: 'POST' });
+  },
+
+  async testAllProviderModels(
+    preset: string,
+    autoHideFailed?: boolean,
+  ): Promise<{ preset: string; testedCount: number; results: Record<string, { status: string; latencyMs: number }> }> {
+    return request(`/api/admin/providers/${preset}/models/test-all`, {
+      method: 'POST',
+      body: JSON.stringify({ autoHideFailed }),
+    });
+  },
+
+  // Playground
+  async runPlayground(data: {
+    provider: string;
+    modelId: string;
+    messages: Array<{ role: string; content: string }>;
+    stream?: boolean;
+    max_tokens?: number;
+    temperature?: number;
+  }): Promise<any> {
+    return request('/api/admin/playground', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   },
 
   // Models
@@ -174,9 +349,12 @@ export const api = {
       priceCurrency?: string | null;
       capabilities?: Partial<GatewayModel['capabilities']>;
       enabled?: boolean;
+      visible?: boolean;
+      apiFormat?: string;
+      supportedEndpoints?: string[];
     },
   ): Promise<GatewayModel> {
-    return request(`/api/admin/models/${id}`, {
+    return request(`/api/admin/models/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(data),
     });
@@ -210,7 +388,11 @@ export const api = {
       name?: string;
       description?: string | null;
       enabled?: boolean;
+      strategy?: string;
+      strategyConfig?: Record<string, unknown> | null;
+      budget?: Record<string, unknown> | null;
       policy?: Combo['policy'];
+      candidates?: Array<{ provider: string; modelId: string; group?: string; weight?: number | null }>;
     },
   ): Promise<Combo> {
     return request(`/api/admin/combos/${id}`, {
@@ -341,5 +523,62 @@ export const api = {
   // Settings
   async getSettings(): Promise<SystemSettings> {
     return request('/api/admin/settings');
+  },
+
+  // OAuth (§6.3, Phase 18)
+  async startOAuth(preset: string, accountId?: string): Promise<{
+    flowId: string;
+    flowType: 'pkce' | 'device';
+    authorizationUrl?: string;
+    userCode?: string;
+    verificationUri?: string;
+    expiresAt?: string;
+    intervalS?: number;
+  }> {
+    return request(`/api/admin/oauth/${preset}/start`, {
+      method: 'POST',
+      body: JSON.stringify({ accountId }),
+    });
+  },
+
+  async completeOAuth(code: string, state: string): Promise<{
+    flowId: string;
+    status: string;
+    accountId: string;
+    maskedIdentity: string;
+  }> {
+    return request('/api/admin/oauth/complete', {
+      method: 'POST',
+      body: JSON.stringify({ code, state }),
+    });
+  },
+
+  async getOAuthFlow(id: string): Promise<{
+    flowId: string;
+    flowType: string;
+    status: string;
+    accountId?: string;
+    userCode?: string;
+    verificationUri?: string;
+    intervalS?: number;
+    expiresAt: string;
+  }> {
+    return request(`/api/admin/oauth/flows/${id}`);
+  },
+
+  async cancelOAuthFlow(id: string): Promise<{ success: boolean }> {
+    return request(`/api/admin/oauth/flows/${id}`, { method: 'DELETE' });
+  },
+
+  async reconnectAccount(id: string): Promise<{
+    flowId: string;
+    flowType: 'pkce' | 'device';
+    authorizationUrl?: string;
+    userCode?: string;
+    verificationUri?: string;
+    expiresAt?: string;
+    intervalS?: number;
+  }> {
+    return request(`/api/admin/accounts/${id}/reconnect`, { method: 'POST' });
   },
 };

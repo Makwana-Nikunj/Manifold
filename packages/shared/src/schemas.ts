@@ -55,13 +55,14 @@ export const EnvironmentConfigSchema = z.object({
   MAX_UPSTREAM_CONCURRENCY: z.coerce.number().int().min(1).max(256).default(32),
   USAGE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
   ENABLE_NEW_STRATEGIES: z.coerce.boolean().default(false),
+  ENABLE_OAUTH_PROVIDERS: z.coerce.boolean().default(false),
+  OAUTH_FLOW_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
+  OAUTH_MAX_PENDING_FLOWS: z.coerce.number().int().min(1).max(50).default(3),
+  OAUTH_REFRESH_LEAD_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
+  OAUTH_REFRESH_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
 });
 
 export type EnvironmentConfig = z.infer<typeof EnvironmentConfigSchema>;
-
-// ---------------------------------------------------------------------------
-// Provider account status
-// ---------------------------------------------------------------------------
 
 export const AccountStatus = {
   UNKNOWN: 'unknown',
@@ -70,9 +71,220 @@ export const AccountStatus = {
   AUTH_FAILED: 'auth_failed',
   UNAVAILABLE: 'unavailable',
   DISABLED: 'disabled',
+  NEEDS_REAUTH: 'needs_reauth',
+  QUOTA_EXHAUSTED: 'quota_exhausted',
 } as const;
 
 export type AccountStatus = (typeof AccountStatus)[keyof typeof AccountStatus];
+
+// ---------------------------------------------------------------------------
+// Provider Presets & Categories (§3, §4, Phase 9A)
+// ---------------------------------------------------------------------------
+
+export const ProviderCategorySchema = z.enum([
+  'api_key',
+  'oauth',
+  'cloud',
+  'compatible',
+  'local',
+]);
+export type ProviderCategory = z.infer<typeof ProviderCategorySchema>;
+
+export const AuthTypeSchema = z.enum([
+  'api_key',
+  'oauth2_pkce',
+  'oauth2_device',
+  'cloud_credentials',
+  'none',
+]);
+export type AuthType = z.infer<typeof AuthTypeSchema>;
+
+export const CredentialFieldSchema = z.object({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  type: z.enum(['text', 'password']),
+  required: z.boolean().default(true),
+  placeholder: z.string().optional(),
+  description: z.string().optional(),
+});
+export type CredentialField = z.infer<typeof CredentialFieldSchema>;
+
+export const NoticeSchema = z.object({
+  type: z.enum(['data_policy', 'terms', 'quirk', 'info']),
+  title: z.string().min(1),
+  message: z.string().min(1),
+});
+export type Notice = z.infer<typeof NoticeSchema>;
+
+export const OAuthPresetConfigSchema = z.object({
+  authorizeUrl: z.string().optional(),
+  tokenUrl: z.string().optional(),
+  revokeUrl: z.string().optional(),
+  deviceUrl: z.string().optional(),
+  deviceTokenUrl: z.string().optional(),
+  scopes: z.array(z.string()).default([]),
+  clientAuth: z.enum(['none', 'basic', 'post']).default('none').optional(),
+  redirectPath: z.string().default('/dashboard/oauth/callback'),
+  refreshLeadSeconds: z.number().int().positive().default(300).optional(),
+  allowedHosts: z.array(z.string()).default([]).optional(),
+  refreshStrategy: z.string().optional(),
+});
+export type OAuthPresetConfig = z.infer<typeof OAuthPresetConfigSchema>;
+
+export const PresetDefaultModelSchema = z.object({
+  modelId: z.string().min(1),
+  displayName: z.string().min(1),
+  contextLimit: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+  capabilities: z.object({
+    chat: z.boolean().nullable().optional(),
+    stream: z.boolean().nullable().optional(),
+    tools: z.boolean().nullable().optional(),
+    vision: z.boolean().nullable().optional(),
+  }).optional(),
+  pricing: z
+    .object({
+      inputPerMtok: z.number().min(0).optional(),
+      outputPerMtok: z.number().min(0).optional(),
+      currency: z.string().default('USD').optional(),
+    })
+    .optional(),
+});
+export type PresetDefaultModel = z.infer<typeof PresetDefaultModelSchema>;
+
+export const ConnectionMethodSchema = z.enum([
+  'authorization_code_pkce',
+  'device_code_rfc8628',
+  'custom_device_code',
+  'admin_configured_oauth',
+  'api_key',
+  'token_import',
+  'local_cli_import',
+  'keychain_import',
+]);
+export type ConnectionMethod = z.infer<typeof ConnectionMethodSchema>;
+
+export const CredentialLifecycleSchema = z.enum([
+  'refresh_token',
+  're_mint_inference_token',
+  're_register_client',
+  'manual_reauthorization',
+  'external_cli_managed',
+  'unknown_until_verified',
+]);
+export type CredentialLifecycle = z.infer<typeof CredentialLifecycleSchema>;
+
+export const InferenceProtocolSchema = z.enum([
+  'openai_chat_completions',
+  'openai_responses',
+  'anthropic_messages',
+  'provider_native',
+  'streaming_only',
+  'unknown_until_verified',
+]);
+export type InferenceProtocol = z.infer<typeof InferenceProtocolSchema>;
+
+export const ReadinessSchema = z.enum([
+  'researched',
+  'auth_implemented',
+  'inference_verified',
+  'ready',
+  'terms_blocked',
+  'deprecated',
+]);
+export type Readiness = z.infer<typeof ReadinessSchema>;
+
+export const PresetManifestSchema = z.object({
+  id: z.string().min(1),
+  connectionMethods: z.array(ConnectionMethodSchema),
+  lifecycle: CredentialLifecycleSchema,
+  inference: InferenceProtocolSchema,
+  capabilities: z.object({
+    streaming: z.enum(['native', 'buffered', 'unsupported', 'unverified']),
+    tools: z.enum(['native', 'unsupported', 'unverified']),
+    modelDiscovery: z.enum(['live', 'static', 'manual', 'unsupported', 'unverified']),
+  }),
+  readiness: ReadinessSchema,
+  evidence: z.object({
+    dossier: z.string(),
+    sourceRevision: z.string().optional(),
+    verifiedAt: z.string().optional(),
+  }),
+});
+export type PresetManifest = z.infer<typeof PresetManifestSchema>;
+
+export const ProviderPresetSchema = z.object({
+  id: z.string().min(1),
+  displayName: z.string().min(1),
+  name: z.string().optional(),
+  icon: z.string().optional(),
+  category: ProviderCategorySchema,
+  authType: AuthTypeSchema,
+  readiness: ReadinessSchema.default('ready').optional(),
+  manifest: PresetManifestSchema.optional(),
+  credentialFields: z.array(CredentialFieldSchema).default([]),
+  oauth: OAuthPresetConfigSchema.optional(),
+  baseUrl: z.string().min(1),
+  authHeader: z.enum(['bearer', 'x-api-key', 'none']).optional(),
+  endpoints: z.array(z.enum(['chat', 'embeddings'])).default(['chat']),
+  tags: z.array(z.enum(['free_tier'])).default([]),
+  notices: z.array(NoticeSchema).default([]),
+  docsUrl: z.string().optional(),
+  rateLimitScope: z.enum(['account', 'account_model', 'model']).default('account'),
+  supports: z
+    .object({
+      chat: z.boolean().optional(),
+      stream: z.boolean().optional(),
+      tools: z.boolean().optional(),
+      vision: z.boolean().optional(),
+      jsonMode: z.boolean().optional(),
+      params: z.record(z.boolean()).optional(),
+    })
+    .default({}),
+  discovery: z
+    .object({
+      modelsEndpoint: z.boolean().default(true),
+    })
+    .default({ modelsEndpoint: true }),
+  modelsDiscovery: z.boolean().optional(),
+  dataPolicyNote: z.string().optional(),
+  description: z.string().optional(),
+  quirks: z.record(z.unknown()).optional(),
+  suggestedModels: z.array(z.string()).optional(),
+  defaultModels: z.array(PresetDefaultModelSchema).default([]),
+});
+export type ProviderPreset = z.infer<typeof ProviderPresetSchema>;
+
+export const CategoryMetadata: Record<
+  ProviderCategory,
+  { label: string; description: string; order: number }
+> = {
+  api_key: {
+    label: 'API Key Providers',
+    description: 'Official provider APIs authenticated with your secret key.',
+    order: 1,
+  },
+  oauth: {
+    label: 'OAuth Providers',
+    description: 'Providers with official OAuth 2.0 authorization. Sign in once; tokens refresh automatically.',
+    order: 2,
+  },
+  cloud: {
+    label: 'Cloud Platforms',
+    description: 'Cloud AI platforms using multi-field IAM credentials and endpoints.',
+    order: 3,
+  },
+  compatible: {
+    label: 'Compatible Endpoints',
+    description: 'Custom OpenAI-compatible or Anthropic-compatible endpoints.',
+    order: 4,
+  },
+  local: {
+    label: 'Local & Self-Hosted',
+    description: 'Local and self-hosted models running on your machine or private cluster.',
+    order: 5,
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Model capabilities (tri-state: true | false | null)
@@ -208,7 +420,10 @@ export const CreateProviderAccountSchema = z.object({
   id: z.string().optional(),
   provider: z.string().min(1, 'Provider preset is required'),
   label: z.string().min(1, 'Label is required'),
-  apiKey: z.string().min(1, 'API key / secret is required'),
+  apiKey: z.string().optional(),
+  authType: AuthTypeSchema.default('api_key').optional(),
+  credentials: z.record(z.string()).optional(),
+  maskedIdentity: z.string().optional(),
   priority: z.number().int().default(0),
   enabled: z.boolean().default(true),
 });
@@ -220,8 +435,20 @@ export const UpdateProviderAccountSchema = z.object({
   priority: z.number().int().optional(),
   enabled: z.boolean().optional(),
   status: z.string().optional(),
+  maskedIdentity: z.string().optional(),
 });
 export type UpdateProviderAccountInput = z.infer<typeof UpdateProviderAccountSchema>;
+
+export const OrderAccountsSchema = z.object({
+  accountIds: z.array(z.string()).min(1, 'Account IDs list is required'),
+});
+export type OrderAccountsInput = z.infer<typeof OrderAccountsSchema>;
+
+export const BulkAccountsActionSchema = z.object({
+  action: z.enum(['enable', 'disable', 'retest', 'delete']),
+  accountIds: z.array(z.string()).min(1, 'At least one account ID is required'),
+});
+export type BulkAccountsActionInput = z.infer<typeof BulkAccountsActionSchema>;
 
 // Models
 export const CreateModelSchema = z.object({
@@ -232,6 +459,9 @@ export const CreateModelSchema = z.object({
   contextLimit: z.number().int().positive().nullable().optional(),
   capabilities: ModelCapabilitiesSchema,
   enabled: z.boolean().default(true),
+  visible: z.boolean().default(true).optional(),
+  apiFormat: z.string().default('chat_completions').optional(),
+  supportedEndpoints: z.array(z.string()).default(['chat']).optional(),
   source: z.string().default('manual'),
   priceInputPerMtok: z.number().min(0).nullable().optional(),
   priceOutputPerMtok: z.number().min(0).nullable().optional(),
@@ -246,6 +476,9 @@ export const UpdateModelSchema = z.object({
   contextLimit: z.number().int().positive().nullable().optional(),
   capabilities: ModelCapabilitiesSchema.optional(),
   enabled: z.boolean().optional(),
+  visible: z.boolean().optional(),
+  apiFormat: z.string().optional(),
+  supportedEndpoints: z.array(z.string()).optional(),
   priceInputPerMtok: z.number().min(0).nullable().optional(),
   priceOutputPerMtok: z.number().min(0).nullable().optional(),
   priceCurrency: z.string().nullable().optional(),
@@ -253,6 +486,47 @@ export const UpdateModelSchema = z.object({
   maxOutputTokens: z.number().int().positive().nullable().optional(),
 });
 export type UpdateModelInput = z.infer<typeof UpdateModelSchema>;
+
+export const CustomModelInputSchema = z.object({
+  provider: z.string().min(1, 'Provider is required'),
+  modelId: z.string().min(1, 'Model ID is required'),
+  displayName: z.string().optional(),
+  apiFormat: z.string().default('chat_completions'),
+  endpoints: z.array(z.enum(['chat', 'embeddings'])).default(['chat']),
+  vision: z.boolean().default(false),
+  contextLimit: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+});
+export type CustomModelInput = z.infer<typeof CustomModelInputSchema>;
+
+export const ProviderSettingsSchema = z.object({
+  autoFetchModels: z.boolean().optional(),
+  autoSyncModels: z.boolean().optional(),
+  autoHideFailedModels: z.boolean().optional(),
+  noticeAck: z.record(z.boolean()).optional(),
+});
+export type ProviderSettingsInput = z.infer<typeof ProviderSettingsSchema>;
+
+export const OAuthStartSchema = z.object({
+  redirectUri: z.string().optional(),
+});
+export type OAuthStartInput = z.infer<typeof OAuthStartSchema>;
+
+export const OAuthCompleteSchema = z.object({
+  code: z.string().min(1, 'Authorization code is required'),
+  state: z.string().min(1, 'OAuth state is required'),
+});
+export type OAuthCompleteInput = z.infer<typeof OAuthCompleteSchema>;
+
+export const PlaygroundRequestSchema = z.object({
+  provider: z.string().min(1, 'Provider is required'),
+  modelId: z.string().min(1, 'Model ID is required'),
+  messages: z.array(ChatMessageSchema).min(1, 'Messages must not be empty'),
+  stream: z.boolean().default(false),
+  max_tokens: z.number().int().positive().max(4096).default(1024).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+});
+export type PlaygroundRequestInput = z.infer<typeof PlaygroundRequestSchema>;
 
 // Combos
 export const ComboStrategySchema = z
@@ -337,6 +611,7 @@ export const UpdateComboSchema = z.object({
   strategyConfig: z.record(z.unknown()).nullable().optional(),
   budget: z.record(z.unknown()).nullable().optional(),
   policy: ComboPolicySchema.optional(),
+  candidates: z.array(ComboCandidateInputSchema).min(1, 'At least one candidate is required').optional(),
 });
 export type UpdateComboInput = z.infer<typeof UpdateComboSchema>;
 
@@ -376,3 +651,42 @@ export const UsageSummaryQuerySchema = z.object({
   strategy: z.string().optional(),
 });
 export type UsageSummaryQueryInput = z.infer<typeof UsageSummaryQuerySchema>;
+
+// ---------------------------------------------------------------------------
+// OAuth Flow schemas (§6.3, Phase 16)
+// ---------------------------------------------------------------------------
+
+export const OAuthFlowTypeSchema = z.enum(['pkce', 'device']);
+export type OAuthFlowType = z.infer<typeof OAuthFlowTypeSchema>;
+
+export const OAuthFlowStatusSchema = z.enum([
+  'pending',
+  'connected',
+  'denied',
+  'expired',
+  'cancelled',
+  'failed',
+  'aborted',
+]);
+export type OAuthFlowStatus = z.infer<typeof OAuthFlowStatusSchema>;
+
+export const OAuthStartBodySchema = z.object({
+  accountId: z.string().optional(),
+});
+export type OAuthStartBody = z.infer<typeof OAuthStartBodySchema>;
+
+export const OAuthCompleteBodySchema = z.object({
+  code: z.string().min(1),
+  state: z.string().min(1),
+});
+export type OAuthCompleteBody = z.infer<typeof OAuthCompleteBodySchema>;
+
+export const OAuthFlowStatusResponseSchema = z.object({
+  flowId: z.string(),
+  status: OAuthFlowStatusSchema,
+  accountId: z.string().optional(),
+  maskedIdentity: z.string().optional(),
+  error: z.string().optional(),
+});
+export type OAuthFlowStatusResponse = z.infer<typeof OAuthFlowStatusResponseSchema>;
+

@@ -24,6 +24,22 @@ export const REDACT_PATHS = [
   'sessionSecret',
   'encKeys',
   'key_hash',
+  // OAuth secret fields (Task 16.10, R-58)
+  'access_token',
+  'accessToken',
+  'refresh_token',
+  'refreshToken',
+  'code',
+  'code_verifier',
+  'codeVerifier',
+  'device_code',
+  'deviceCode',
+  'user_code',
+  'userCode',
+  'client_secret',
+  'clientSecret',
+  'pkce_verifier_enc',
+  'pkceVerifierEnc',
 ];
 
 export function createLogger(destination?: pino.DestinationStream) {

@@ -23,24 +23,34 @@ export function UsagePage() {
   const [eventSteps, setEventSteps] = useState<UsageStep[]>([]);
   const [loadingSteps, setLoadingSteps] = useState(false);
 
+  // Refresh & Live feedback
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [autoRefreshInterval, setAutoRefreshInterval] = useState<number>(0);
+
   const fetchEventsAndSummary = async (cursor?: string, append = false) => {
-    if (append) setLoadingMore(true);
-    else setLoading(true);
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setIsRefreshing(true);
+      if (events.length === 0) setLoading(true);
+    }
     setError(null);
 
     try {
+      const trimmedCombo = filterCombo.trim();
       const [usageRes, summaryRes] = await Promise.all([
         api.getUsage({
           limit: 25,
           cursor,
           provider: filterProvider || undefined,
           status: filterStatus ? Number(filterStatus) : undefined,
-          comboId: filterCombo || undefined,
+          comboId: trimmedCombo || undefined,
           strategy: filterStrategy || undefined,
         }),
         !cursor
           ? api.getUsageSummary({
-              comboId: filterCombo || undefined,
+              comboId: trimmedCombo || undefined,
               strategy: filterStrategy || undefined,
             })
           : Promise.resolve(null),
@@ -56,17 +66,28 @@ export function UsagePage() {
       if (summaryRes) {
         setSummary(summaryRes);
       }
+      setLastUpdated(new Date());
     } catch (err: any) {
       setError(err.message || 'Failed to fetch usage logs');
     } finally {
       setLoading(false);
       setLoadingMore(false);
+      setIsRefreshing(false);
     }
   };
 
   useEffect(() => {
     void fetchEventsAndSummary();
   }, [filterProvider, filterStatus, filterCombo, filterStrategy]);
+
+  // Auto-refresh timer
+  useEffect(() => {
+    if (autoRefreshInterval <= 0) return;
+    const timer = setInterval(() => {
+      void fetchEventsAndSummary();
+    }, autoRefreshInterval);
+    return () => clearInterval(timer);
+  }, [autoRefreshInterval, filterProvider, filterStatus, filterCombo, filterStrategy]);
 
   const handleLoadMore = () => {
     if (nextCursor) {
@@ -103,14 +124,15 @@ export function UsagePage() {
           </p>
         </div>
 
-        {/* Filters */}
-        <div className="filters-row">
+        {/* Filters & Actions */}
+        <div className="filters-row" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
           <input
             type="text"
             className="form-control form-control-sm"
             placeholder="Filter Combo ID..."
             value={filterCombo}
             onChange={(e) => setFilterCombo(e.target.value)}
+            style={{ minWidth: '140px' }}
           />
 
           <select
@@ -143,11 +165,69 @@ export function UsagePage() {
             <option value="504">504 Deadline Exceeded</option>
           </select>
 
-          <button className="btn btn-secondary btn-sm" onClick={() => fetchEventsAndSummary()}>
-            Refresh
+          <select
+            className="form-control form-control-sm"
+            value={autoRefreshInterval}
+            onChange={(e) => setAutoRefreshInterval(Number(e.target.value))}
+            title="Auto-refresh interval"
+            style={{ width: 'auto' }}
+          >
+            <option value={0}>Auto: Off</option>
+            <option value={5000}>Auto: 5s</option>
+            <option value={10000}>Auto: 10s</option>
+            <option value={30000}>Auto: 30s</option>
+          </select>
+
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() => void fetchEventsAndSummary()}
+            disabled={isRefreshing}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: '95px', justifyContent: 'center' }}
+          >
+            {isRefreshing ? (
+              <>
+                <span className="spinner spinner-sm" />
+                <span>Refreshing...</span>
+              </>
+            ) : (
+              <>
+                <span>🔄</span>
+                <span>Refresh</span>
+              </>
+            )}
           </button>
+
+          {lastUpdated && (
+            <span
+              className="meta-text"
+              style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginLeft: '0.25rem' }}
+              title="Last time usage logs were fetched"
+            >
+              Updated: {lastUpdated.toLocaleTimeString()}
+            </span>
+          )}
         </div>
       </div>
+
+      {/* Visible Error Notification Banner */}
+      {error && (
+        <div
+          style={{
+            backgroundColor: 'rgba(239, 68, 68, 0.15)',
+            border: '1px solid var(--color-danger, #ef4444)',
+            borderRadius: 'var(--radius-sm, 6px)',
+            padding: '0.75rem 1rem',
+            marginBottom: '1rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            color: '#fca5a5',
+          }}
+        >
+          <span>⚠️ <strong>Error loading usage logs:</strong> {error}</span>
+          <button className="btn btn-ghost btn-xs" onClick={() => setError(null)}>✕</button>
+        </div>
+      )}
 
       {/* Usage & Cost Summary Cards (§6.5, §6.12, Task 11.7) */}
       {summary && (

@@ -20,6 +20,26 @@ Before adding or merging any provider preset into the gateway, all 9 verificatio
 
 ---
 
+## 1.1 OAuth Provider Eligibility Gate (G-1 to G-11)
+
+Before scheduling any OAuth provider for implementation (Tier O or Tier D), every gate item below must be verified and recorded in an ADR (`docs/adr/ADR-003-oauth-<preset>.md`):
+
+| # | Question | Evidence Needed |
+|---|---|---|
+| **G-1** | Does the provider officially offer OAuth for API access (not only for its own client)? | Link to current documentation |
+| **G-2** | Can you register your own client and exact redirect URI (`PUBLIC_ORIGIN/dashboard/oauth/callback`), or use a documented RFC 8628 device flow? | Documentation plus a registered client |
+| **G-3** | Do terms allow API use through a gateway/proxy, and multiple accounts if intended? | Dated terms review |
+| **G-4** | Which scopes are needed, and are they minimal? | Explicit scope list |
+| **G-5** | Token lifetime, refresh token availability, and rotation behavior | Official documentation, verified via live/mock tests |
+| **G-6** | Is there a token revocation endpoint? | Official documentation |
+| **G-7** | How is account identity determined (stable subject, email)? | Sanitized sample response |
+| **G-8** | Does an OAuth access token work against the inference API, and with which request schema and streaming format? | Conformance fixtures plus live smoke test |
+| **G-9** | Data policy: are prompts retained or used for training? | Dashboard policy notice |
+| **G-10** | Which connection method is actually needed? Does a plain API key already cover the need? | Decision note (if API key works, prefer API key preset) |
+| **G-11** | Does the deployment fit the method? (Local CLI or keychain import incompatible with remote gateway deployments). | Deployment fit note |
+
+---
+
 ## 2. Verified Capabilities Matrix (Wave 1)
 
 | Provider | Preset ID | Base URL | Auth Header | Rate Limit Scope | Chat | Stream | Tools | Vision | JSON Mode | Data Policy Note | Conformance Date |
@@ -39,7 +59,43 @@ Before adding or merging any provider preset into the gateway, all 9 verificatio
 
 ---
 
-## 3. Cooldown Scoping Rules (§6.13, §9.4)
+## 3. OAuth Provider Catalog & Readiness Matrix
+
+All OAuth-capable presets declare multidimensional manifest metadata (`PresetManifest`):
+- **`connectionMethods`:** `authorization_code_pkce`, `device_code_rfc8628`, `api_key`, etc.
+- **`lifecycle`:** `refresh_token`, `re_mint_inference_token`, `manual_reauthorization`, etc.
+- **`inference`:** `openai_chat_completions`, `openai_responses`, `anthropic_messages`, etc.
+- **`readiness`:** 
+  - `researched`: Initial research done, gate documentation pending.
+  - `auth_implemented`: OAuth/device authorization flow implemented and tested; inference conformance pending.
+  - `inference_verified`: Conformance fixtures passing for auth and streaming.
+  - `ready`: Fully verified and routable on production.
+  - `terms_blocked`: Explicitly blocked by terms of service (Rule R-68).
+  - `deprecated`: Obsolete or superseded preset.
+
+| Provider | Preset ID | Auth Type | Connection Method | Lifecycle | Readiness | Policy & Operational Notes |
+|---|---|---|---|---|---|---|
+| **Fake OAuth PKCE** | `fake-oauth` | `oauth2_pkce` | `authorization_code_pkce` | `refresh_token` | `ready` | Conformance and failure-injection test fixture for PKCE flow with refresh token rotation. |
+| **Fake OAuth Device** | `fake-oauth-device` | `oauth2_device` | `device_code_rfc8628` | `refresh_token` | `ready` | Conformance and failure-injection test fixture for RFC 8628 device flow with polling. |
+| **Kilo Code** | `kilocode` | `oauth2_device` | `custom_device_code`, `api_key` | `manual_reauthorization` | `ready` | Universal AI Gateway supporting custom device flow and direct API keys. No refresh token in payload; status transitions to `needs_reauth` on expiry. |
+| **Kiro AI** | `kiro` | `oauth2_device` | `custom_device_code` | `refresh_token` | `ready` | AWS SSO/OIDC device flow with client registration and token refresh rotation. |
+| **Claude Code** | `claude` | `oauth2_pkce` | `authorization_code_pkce` | `refresh_token` | `ready` | Anthropic Claude Code official OAuth with PKCE (RFC 7636), CLI headers (`User-Agent`, `anthropic-beta`), and bootstrap metadata extraction. |
+| **Amazon Q** | `amazon-q` | `oauth2_device` | `custom_device_code` | `refresh_token` | `ready` | AWS SSO/OIDC device flow with per-connection client registration and region validation. |
+| **GitHub Copilot** | `github` | `oauth2_device` | `custom_device_code` | `refresh_token` | `ready` | GitHub Copilot RFC 8628 device flow with internal token exchange (`/copilot_internal/v2/token`). |
+| **OpenAI Codex** | `codex` | `oauth2_pkce` | `authorization_code_pkce` | `refresh_token` | `ready` | OpenAI Codex browser authorization flow with PKCE and token rotation. |
+| **Google Antigravity** | `antigravity` | `oauth2_pkce` | `authorization_code_pkce` | `refresh_token` | `ready` | Google Antigravity CLI PKCE authorization via Google Cloud OAuth 2.0 endpoints. |
+| **xAI Grok** | `xai-oauth` | `oauth2_pkce` | `authorization_code_pkce` | `refresh_token` | `ready` | xAI Grok API OAuth flow with PKCE authorization. |
+| **Cline & ClinePass** | `cline` | `oauth2_pkce` | `authorization_code_pkce`, `api_key` | `refresh_token` | `ready` | Cline & ClinePass WorkOS OAuth integration with API key fallback support. |
+| **GitLab Duo** | `gitlab-duo` | `oauth2_pkce` | `authorization_code_pkce` | `refresh_token` | `ready` | GitLab Duo AI OAuth authorization with PKCE and token refresh rotation. |
+| **Test Terms Blocked** | `test-terms-blocked` | `oauth2_device` | `custom_device_code` | `unknown_until_verified` | `terms_blocked` | **Rule R-68 Enforced:** Terms prohibit third-party proxy or harness usage. Cannot be enabled via API, config, or UI. |
+
+### Manifest & Capability Validation Rules:
+- **Rule R-68:** Presets with `readiness: 'terms_blocked'` are rejected at startup and disabled in admin APIs (`404 oauth_disabled` on flow start, `400` on account creation).
+- **Rule R-69:** Presets cannot declare streaming or tools support unless backed by conformance suite assertions.
+
+---
+
+## 4. Cooldown Scoping Rules (§6.13, §9.4)
 
 - **`account` scope:** When an account hits an HTTP 429 rate limit, the entire provider account is placed in cooldown for `retryAfterSeconds`.
 - **`account_model` scope:** When a provider explicitly isolates rate limits per model (such as Groq's separate TPM/RPM pools), only the `(accountId, modelId)` pair enters cooldown. Other models on the same account remain available.

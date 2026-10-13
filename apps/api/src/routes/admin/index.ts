@@ -4,6 +4,7 @@ import { adminAuthRoutes } from './auth.js';
 import { adminComboRoutes } from './combos.js';
 import { adminKeyRoutes } from './keys.js';
 import { adminModelRoutes } from './models.js';
+import { adminOAuthRoutes } from './oauth.js';
 import { adminProviderRoutes } from './providers.js';
 import { adminSettingRoutes } from './settings.js';
 import { adminUsageRoutes } from './usage.js';
@@ -21,6 +22,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
     protectedAdmin.addHook('preHandler', verifyAdminOrigin);
 
     await protectedAdmin.register(adminProviderRoutes);
+    await protectedAdmin.register(adminOAuthRoutes);
     await protectedAdmin.register(adminModelRoutes);
     await protectedAdmin.register(adminComboRoutes);
     await protectedAdmin.register(adminKeyRoutes);

@@ -85,6 +85,16 @@ export class ParallelCompareOrchestrator implements Orchestrator {
             displayName: row.provider.toUpperCase(),
             baseUrl: `https://api.${row.provider}.com`,
             authHeader: 'bearer',
+            category: 'api_key',
+            authType: 'api_key',
+            credentialFields: [],
+            endpoints: ['chat'],
+            tags: [],
+            notices: [],
+            rateLimitScope: 'account',
+            supports: { chat: true, stream: true },
+            discovery: { modelsEndpoint: true },
+            defaultModels: [],
             suggestedModels: [row.modelId],
           };
         }

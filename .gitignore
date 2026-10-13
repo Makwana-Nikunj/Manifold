@@ -23,6 +23,8 @@ dist/
 # IDE
 .vscode/
 .idea/
+.gemini/
+.kilo/
 *.swp
 *.swo
 *~
@@ -43,3 +45,8 @@ coverage/
 tmp/
 temp/
 .cache/
+# Plans & specs
+*plan*.md
+*spec*.md
+Oauth-Complete-Guide.md
+

@@ -22,6 +22,7 @@ import { defaultUsageRetentionJob } from './services/usage-retention.js';
 import { defaultBudgetLedger } from './services/budget-ledger.js';
 import { hydrateBudgetLedger } from './services/budget-hydration.js';
 import { setSnapshotManager, SnapshotManager } from './snapshot/index.js';
+import { initOAuthServices } from './services/oauth/index.js';
 
 async function main() {
   // Step 1: Load and validate configuration
@@ -52,6 +53,24 @@ async function main() {
   // Step 4: Snapshot manager with background retry loop
   const snapshotManager = new SnapshotManager({ db, config });
   setSnapshotManager(snapshotManager);
+
+  // Step 4b: Initialize OAuth services (§5, §6, Phase 16 & 17)
+  const { flowStore, refresher, coordinator } = initOAuthServices({
+    db,
+    config,
+    snapshotManager,
+  });
+
+  void flowStore.abortPendingDeviceFlowsOnBoot().catch((err: unknown) => {
+    logger.warn({ err: (err as Error).message }, 'Failed aborting pending device flows on boot');
+  });
+  void flowStore.sweepExpiredFlows().catch((err: unknown) => {
+    logger.warn({ err: (err as Error).message }, 'Failed sweeping expired OAuth flows on boot');
+  });
+
+  if (config.ENABLE_OAUTH_PROVIDERS) {
+    refresher.start();
+  }
 
   let shuttingDown = false;
 
@@ -111,6 +130,8 @@ async function main() {
     forceTimer.unref();
 
     try {
+      refresher.stop();
+      coordinator.pollerRegistry.cancelAll();
       snapshotManager.stopPeriodicRefresh();
       defaultUsageRetentionJob.stop();
 

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, lt, or, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   apiKeys,
@@ -7,7 +7,9 @@ import {
   comboCandidates,
   combos,
   models,
+  oauthFlows,
   providerAccounts,
+  providerSettings,
   settings,
   usageEvents,
   usageSteps,
@@ -18,10 +20,14 @@ import {
   type NewApiKey,
   type NewCombo,
   type NewModel,
+  type NewOAuthFlow,
   type NewProviderAccount,
+  type NewProviderSetting,
   type NewUsageEvent,
   type NewUsageStep,
+  type OAuthFlow,
   type ProviderAccount,
+  type ProviderSetting,
   type UsageEvent,
   type UsageStep,
 } from './schema.js';
@@ -34,7 +40,9 @@ export type {
   Model,
   NewUsageEvent,
   NewUsageStep,
+  OAuthFlow,
   ProviderAccount,
+  ProviderSetting,
   UsageEvent,
   UsageStep,
 };
@@ -233,15 +241,54 @@ export const accountsRepo = {
     return { success: result, newVersion };
   },
 
+  async reorder(
+    db: GatewayDb,
+    provider: string,
+    orderedIds: string[],
+    audit: ConfigAuditAction,
+  ): Promise<{ accounts: ProviderAccount[]; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const updatedList: ProviderAccount[] = [];
+      for (let i = 0; i < orderedIds.length; i++) {
+        const id = orderedIds[i];
+        if (!id) continue;
+        const rows = await tx
+          .update(providerAccounts)
+          .set({ priority: i, updatedAt: new Date() })
+          .where(and(eq(providerAccounts.id, id), eq(providerAccounts.provider, provider)))
+          .returning();
+        if (rows[0]) {
+          updatedList.push(rows[0]);
+        }
+      }
+      return updatedList;
+    });
+    return { accounts: result, newVersion };
+  },
+
   async updateStatus(
     db: GatewayDb,
     id: string,
     status: string,
     lastCheckedAt: Date = new Date(),
+    extra?: {
+      lastTestAt?: Date;
+      lastTestStatus?: string;
+      lastErrorCategory?: string;
+    },
   ): Promise<ProviderAccount | null> {
+    const patch: Record<string, unknown> = {
+      status,
+      lastCheckedAt,
+      updatedAt: new Date(),
+    };
+    if (extra?.lastTestAt) patch['lastTestAt'] = extra.lastTestAt;
+    if (extra?.lastTestStatus !== undefined) patch['lastTestStatus'] = extra.lastTestStatus;
+    if (extra?.lastErrorCategory !== undefined) patch['lastErrorCategory'] = extra.lastErrorCategory;
+
     const rows = await db
       .update(providerAccounts)
-      .set({ status, lastCheckedAt, updatedAt: new Date() })
+      .set(patch)
       .where(eq(providerAccounts.id, id))
       .returning();
     return rows[0] ?? null;
@@ -260,6 +307,25 @@ export const modelsRepo = {
   async getById(db: GatewayDb | GatewayTx, id: string): Promise<Model | null> {
     const rows = await db.select().from(models).where(eq(models.id, id));
     return rows[0] ?? null;
+  },
+
+  async search(
+    db: GatewayDb | GatewayTx,
+    query: string,
+    limit = 50,
+  ): Promise<Model[]> {
+    const q = `%${query.toLowerCase()}%`;
+    return await db
+      .select()
+      .from(models)
+      .where(
+        or(
+          sql`lower(${models.modelId}) LIKE ${q}`,
+          sql`lower(${models.displayName}) LIKE ${q}`,
+          sql`lower(${models.provider}) LIKE ${q}`,
+        ),
+      )
+      .limit(limit);
   },
 
   async upsert(
@@ -284,7 +350,12 @@ export const modelsRepo = {
             priceSource: model.priceSource,
             priceUpdatedAt: model.priceUpdatedAt,
             enabled: model.enabled,
+            visible: model.visible ?? true,
+            apiFormat: model.apiFormat ?? 'chat_completions',
+            supportedEndpoints: model.supportedEndpoints ?? ['chat'],
             source: model.source,
+            lastTestAt: model.lastTestAt,
+            lastTestStatus: model.lastTestStatus,
             updatedAt: new Date(),
           },
         })
@@ -323,6 +394,81 @@ export const modelsRepo = {
       return rows.length > 0;
     });
     return { success: result, newVersion };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Provider Settings Repository (§7, §8)
+// ---------------------------------------------------------------------------
+
+export const providerSettingsRepo = {
+  async get(db: GatewayDb | GatewayTx, provider: string): Promise<ProviderSetting | null> {
+    const rows = await db.select().from(providerSettings).where(eq(providerSettings.provider, provider));
+    return rows[0] ?? null;
+  },
+
+  async getAll(db: GatewayDb | GatewayTx): Promise<ProviderSetting[]> {
+    return await db.select().from(providerSettings);
+  },
+
+  async upsert(
+    db: GatewayDb,
+    provider: string,
+    data: Partial<NewProviderSetting>,
+    audit: ConfigAuditAction,
+  ): Promise<{ setting: ProviderSetting; newVersion: number }> {
+    const { result, newVersion } = await withConfigTransaction(db, audit, async (tx) => {
+      const rows = await tx
+        .insert(providerSettings)
+        .values({
+          provider,
+          autoFetchModels: data.autoFetchModels ?? false,
+          autoSyncModels: data.autoSyncModels ?? false,
+          autoHideFailedModels: data.autoHideFailedModels ?? false,
+          noticeAck: data.noticeAck ?? null,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: providerSettings.provider,
+          set: {
+            ...data,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+      const row = rows[0];
+      if (!row) throw new Error('Failed to update provider settings');
+      return row;
+    });
+    return { setting: result, newVersion };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// OAuth Flows Repository (short-lived, §6.2, §7)
+// ---------------------------------------------------------------------------
+
+export const oauthFlowsRepo = {
+  async create(db: GatewayDb, flow: NewOAuthFlow): Promise<OAuthFlow> {
+    const rows = await db.insert(oauthFlows).values(flow).returning();
+    const row = rows[0];
+    if (!row) throw new Error('Failed to create oauth flow record');
+    return row;
+  },
+
+  async getByState(db: GatewayDb, state: string): Promise<OAuthFlow | null> {
+    const rows = await db.select().from(oauthFlows).where(eq(oauthFlows.state, state));
+    return rows[0] ?? null;
+  },
+
+  async delete(db: GatewayDb, state: string): Promise<boolean> {
+    const rows = await db.delete(oauthFlows).where(eq(oauthFlows.state, state)).returning();
+    return rows.length > 0;
+  },
+
+  async deleteExpired(db: GatewayDb): Promise<number> {
+    const rows = await db.delete(oauthFlows).where(lt(oauthFlows.expiresAt, new Date())).returning();
+    return rows.length;
   },
 };
 
@@ -666,7 +812,21 @@ export const usageRepo = {
       conditions.push(eq(usageEvents.errorCategory, params.errorCategory));
     }
     if (params.comboId) {
-      conditions.push(eq(usageEvents.comboId, params.comboId));
+      const cId = params.comboId.trim();
+      const withPrefix = cId.startsWith('combo/') ? cId : `combo/${cId}`;
+      const withoutPrefix = cId.startsWith('combo/') ? cId.slice(6) : cId;
+      conditions.push(
+        or(
+          eq(usageEvents.comboId, cId),
+          eq(usageEvents.comboId, withPrefix),
+          eq(usageEvents.comboId, withoutPrefix),
+          ilike(usageEvents.comboId, `%${cId}%`),
+          eq(usageEvents.requested, cId),
+          eq(usageEvents.requested, withPrefix),
+          eq(usageEvents.requested, withoutPrefix),
+          ilike(usageEvents.requested, `%${cId}%`),
+        ),
+      );
     }
     if (params.strategy) {
       conditions.push(eq(usageEvents.strategy, params.strategy));
@@ -722,7 +882,13 @@ export const usageRepo = {
   ): Promise<UsageSummary> {
     const whereConditions = [];
     if (filters?.comboId) {
-      whereConditions.push(sql`combo_id = ${filters.comboId}`);
+      const cId = filters.comboId.trim();
+      const withPrefix = cId.startsWith('combo/') ? cId : `combo/${cId}`;
+      const withoutPrefix = cId.startsWith('combo/') ? cId.slice(6) : cId;
+      const likePattern = `%${cId}%`;
+      whereConditions.push(
+        sql`(combo_id = ${cId} OR combo_id = ${withPrefix} OR combo_id = ${withoutPrefix} OR combo_id ILIKE ${likePattern} OR requested = ${cId} OR requested = ${withPrefix} OR requested = ${withoutPrefix} OR requested ILIKE ${likePattern})`,
+      );
     }
     if (filters?.strategy) {
       whereConditions.push(sql`strategy = ${filters.strategy}`);

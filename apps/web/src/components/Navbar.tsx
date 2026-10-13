@@ -1,6 +1,6 @@
 import React from 'react';
 
-export type TabKey = 'overview' | 'providers' | 'models' | 'combos' | 'keys' | 'usage' | 'settings';
+export type TabKey = 'overview' | 'providers' | 'combos' | 'keys' | 'usage' | 'settings';
 
 interface NavbarProps {
   activeTab: TabKey;
@@ -13,7 +13,6 @@ export function Navbar({ activeTab, onSelectTab, onLogout, environment }: Navbar
   const tabs: Array<{ key: TabKey; label: string }> = [
     { key: 'overview', label: 'Overview' },
     { key: 'providers', label: 'Providers' },
-    { key: 'models', label: 'Models' },
     { key: 'combos', label: 'Combos' },
     { key: 'keys', label: 'API Keys' },
     { key: 'usage', label: 'Usage' },

@@ -123,6 +123,66 @@ export class AttemptRunner {
       }
     };
 
+    // Pre-flight OAuth expiry check (Rule R-66): fail immediately, fall back, trigger background refresh
+    if (
+      candidate.account.authType?.startsWith('oauth2_') &&
+      candidate.account.expiresAt !== undefined &&
+      candidate.account.expiresAt !== null &&
+      candidate.account.expiresAt <= attemptStartTime
+    ) {
+      cleanup();
+      void import('./oauth/index.js')
+        .then(({ getOAuthRefresher }) => {
+          getOAuthRefresher().triggerBackgroundRefresh(candidate.account.id);
+        })
+        .catch(() => {});
+
+      const classified: ClassifiedError = {
+        category: 'auth_failed',
+        retryable: true,
+        statusCode: 401,
+        message: 'OAuth access token expired',
+      };
+
+      const record: AttemptRecord = {
+        provider: candidate.provider,
+        model: candidate.modelId,
+        accountId: candidate.account.id,
+        status: 401,
+        latencyMs: 0,
+        error: classified.message,
+      };
+
+      const stepUsage: NewUsageStep = {
+        id: crypto.randomUUID(),
+        eventId,
+        stepIndex,
+        role,
+        provider: candidate.provider,
+        modelId: candidate.modelId,
+        accountId: candidate.account.id,
+        status: 401,
+        errorCategory: 'auth_failed',
+        latencyMs: 0,
+        ttftMs: null,
+        tokensIn: null,
+        tokensOut: null,
+        costAmount: null,
+        costBasis: null,
+        createdAt: new Date(),
+      };
+
+      return {
+        success: false,
+        error: new Error('OAuth access token expired'),
+        classified,
+        latencyMs: 0,
+        ttftMs: null,
+        record,
+        stepUsage,
+      };
+    }
+
     try {
       const result = await this.adapter.chat(request, candidate.preset, {
         accountId: candidate.account.id,
@@ -239,6 +299,18 @@ export class AttemptRunner {
       cleanup();
       const latencyMs = this.clock.now() - attemptStartTime;
       const classified = this.adapter.classifyError(err);
+
+      if (
+        candidate.account.authType?.startsWith('oauth2_') &&
+        (classified.category === 'auth_failed' || classified.statusCode === 401)
+      ) {
+        classified.retryable = true;
+        void import('./oauth/index.js')
+          .then(({ getOAuthRefresher }) => {
+            getOAuthRefresher().triggerBackgroundRefresh(candidate.account.id);
+          })
+          .catch(() => {});
+      }
 
       const record: AttemptRecord = {
         provider: candidate.provider,

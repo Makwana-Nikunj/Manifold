@@ -1,4 +1,4 @@
-import type { Secret } from '@manifold/shared';
+import type { ProviderPreset, Secret } from '@manifold/shared';
 import type { ValidatedChatRequest } from '../routes/v1/validation.js';
 
 export type ErrorCategory =
@@ -8,6 +8,8 @@ export type ErrorCategory =
   | 'server_error'
   | 'timeout'
   | 'upstream_malformed_stream'
+  | 'quota_exhausted'
+  | 'needs_reauth'
   | 'unknown';
 
 export interface ClassifiedError {
@@ -18,7 +20,22 @@ export interface ClassifiedError {
   retryAfterSeconds?: number;
 }
 
-export type RateLimitScope = 'account' | 'account_model';
+export type RateLimitScope = 'account' | 'account_model' | 'model';
+
+export type {
+  AuthType,
+  ConnectionMethod,
+  CredentialField,
+  CredentialLifecycle,
+  InferenceProtocol,
+  Notice,
+  OAuthPresetConfig,
+  PresetDefaultModel,
+  PresetManifest,
+  ProviderCategory,
+  ProviderPreset,
+  Readiness,
+} from '@manifold/shared';
 
 export interface PresetCapabilities {
   chat?: boolean;
@@ -26,44 +43,7 @@ export interface PresetCapabilities {
   tools?: boolean;
   vision?: boolean;
   jsonMode?: boolean;
-}
-
-export interface PresetDefaultModel {
-  modelId: string;
-  displayName: string;
-  contextLimit?: number;
-  maxOutputTokens?: number;
-  capabilities: {
-    chat: boolean | null;
-    stream: boolean | null;
-    tools: boolean | null;
-    vision: boolean | null;
-  };
-  pricing?: {
-    inputPerMtok?: number;
-    outputPerMtok?: number;
-    currency?: string;
-  };
-}
-
-export interface ProviderPreset {
-  id: string;
-  displayName: string;
-  baseUrl: string;
-  authHeader?: 'bearer' | 'x-api-key' | 'none';
-  category?: 'cloud' | 'local' | 'compatible';
-  description?: string;
-  rateLimitScope?: RateLimitScope;
-  supports?: PresetCapabilities;
-  dataPolicyNote?: string;
-  modelsDiscovery?: boolean;
-  defaultModels?: PresetDefaultModel[];
-  quirks?: {
-    noStreamOptions?: boolean;
-    noDeveloperRole?: boolean;
-    noReasoningEffort?: boolean;
-  };
-  suggestedModels?: string[];
+  params?: Record<string, boolean>;
 }
 
 export interface CallContext {

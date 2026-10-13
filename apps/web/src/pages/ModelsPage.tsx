@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { Modal } from '../components/Modal.js';
 import { EmptyState, ErrorState, LoadingSpinner } from '../components/StateViews.js';
 import type { GatewayModel, ProviderPreset } from '../types.js';
+import { isModelFree } from './ProviderDetailPage.js';
 
 export function ModelsPage() {
   const [models, setModels] = useState<GatewayModel[]>([]);
@@ -162,7 +163,9 @@ export function ModelsPage() {
                   <td>{m.displayName}</td>
                   <td>{m.contextLimit ? `${(m.contextLimit / 1000).toFixed(0)}k` : '—'}</td>
                   <td>
-                    {m.priceInputPerMtok !== null || m.priceOutputPerMtok !== null ? (
+                    {isModelFree(m) ? (
+                      <span className="badge badge-success">Free</span>
+                    ) : m.priceInputPerMtok !== null || m.priceOutputPerMtok !== null ? (
                       <div>
                         <strong>
                           ${m.priceInputPerMtok ?? 0} / ${m.priceOutputPerMtok ?? 0}

@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { Modal } from '../components/Modal.js';
 import { EmptyState, ErrorState, LoadingSpinner } from '../components/StateViews.js';
-import type { Combo, GatewayModel, ProviderPreset } from '../types.js';
+import { isModelFree } from './ProviderDetailPage.js';
+import type { Combo, GatewayModel, ProviderAccount, ProviderPreset } from '../types.js';
 
 const TIER1_STRATEGIES = [
   { id: 'fallback', label: 'Fallback Chain (Priority Order)' },
@@ -16,37 +17,60 @@ const TIER1_STRATEGIES = [
   { id: 'smart', label: 'Smart Rules Engine (Task & Size Match)' },
 ];
 
+export interface DraftCandidate {
+  provider: string;
+  modelId: string;
+  group: string;
+  weight: number;
+  accountId?: string | null;
+}
+
 export function CombosPage() {
   const [combos, setCombos] = useState<Combo[]>([]);
   const [models, setModels] = useState<GatewayModel[]>([]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
+  const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Edit / reorder state
   const [reorderedCandidates, setReorderedCandidates] = useState<
-    Record<string, Array<{ provider: string; modelId: string; group?: string; weight?: number | null }>>
+    Record<
+      string,
+      Array<{
+        provider: string;
+        modelId: string;
+        group?: string;
+        weight?: number | null;
+        accountAllowlist?: string[] | null;
+      }>
+    >
   >({});
   const [savingReorderId, setSavingReorderId] = useState<string | null>(null);
 
-  // Create combo modal state
+  // Create / Edit combo modal state
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [editingCombo, setEditingCombo] = useState<Combo | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [isEnabled, setIsEnabled] = useState(true);
   const [strategy, setStrategy] = useState('fallback');
   const [maxAttempts, setMaxAttempts] = useState(3);
   const [deadlineMs, setDeadlineMs] = useState(60000);
   const [ttftTimeoutMs, setTtftTimeoutMs] = useState(15000);
   const [allowFallback, setAllowFallback] = useState(true);
-  const [selectedCandidates, setSelectedCandidates] = useState<
-    Array<{ provider: string; modelId: string; group: string; weight: number }>
-  >([]);
-  const [candidateToAdd, setCandidateToAdd] = useState<{ provider: string; modelId: string }>({
-    provider: '',
-    modelId: '',
-  });
+  const [selectedCandidates, setSelectedCandidates] = useState<DraftCandidate[]>([]);
+
+  // 3-Step Candidate Picker State (1. Provider -> 2. Model -> 3. Account)
+  const [pickerProvider, setPickerProvider] = useState<string>('');
+  const [pickerModelId, setPickerModelId] = useState<string>('');
+  const [pickerAccountId, setPickerAccountId] = useState<string>('');
+  const [modelSearchQuery, setModelSearchQuery] = useState<string>('');
+  const [customModelId, setCustomModelId] = useState<string>('');
+  const [isCustomModel, setIsCustomModel] = useState<boolean>(false);
   const [candidateWeight, setCandidateWeight] = useState<number>(1);
   const [candidateGroup, setCandidateGroup] = useState<string>('main');
+
   const [maxCostPerRequest, setMaxCostPerRequest] = useState<number | ''>('');
   const [maxCostPerWindow, setMaxCostPerWindow] = useState<number | ''>('');
   const [maxTokensPerRequest, setMaxTokensPerRequest] = useState<number | ''>('');
@@ -70,19 +94,27 @@ export function CombosPage() {
     setLoading(true);
     setError(null);
     try {
-      const [comboList, modelList, presetList] = await Promise.all([
+      const [comboList, modelList, presetList, accountList] = await Promise.all([
         api.getCombos(),
         api.getModels(),
         api.getPresets(),
+        api.getProviders(),
       ]);
       setCombos(comboList);
       setModels(modelList);
       setPresets(presetList);
+      setAccounts(accountList);
 
       // Initialize reordered candidates map
       const initialMap: Record<
         string,
-        Array<{ provider: string; modelId: string; group?: string; weight?: number | null }>
+        Array<{
+          provider: string;
+          modelId: string;
+          group?: string;
+          weight?: number | null;
+          accountAllowlist?: string[] | null;
+        }>
       > = {};
       for (const c of comboList) {
         initialMap[c.id] = c.candidates.map((cand) => ({
@@ -90,15 +122,14 @@ export function CombosPage() {
           modelId: cand.modelId,
           group: cand.group,
           weight: cand.weight,
+          accountAllowlist: (cand as any).accountAllowlist ?? null,
         }));
       }
       setReorderedCandidates(initialMap);
 
-      if (presetList.length > 0 && modelList.length > 0) {
-        setCandidateToAdd({
-          provider: modelList[0]?.provider ?? presetList[0]?.id ?? 'openai',
-          modelId: modelList[0]?.modelId ?? 'gpt-4o',
-        });
+      if (presetList.length > 0) {
+        const firstConfigured = accountList.find((a) => a.enabled)?.provider || presetList[0]?.id || '';
+        setPickerProvider(firstConfigured);
       }
     } catch (err: any) {
       setError(err.message || 'Failed to load combos');
@@ -110,6 +141,72 @@ export function CombosPage() {
   useEffect(() => {
     void fetchData();
   }, []);
+
+  // Compute all available providers grouped & sorted (configured first)
+  const allProviders = useMemo(() => {
+    const map = new Map<
+      string,
+      { id: string; displayName: string; configured: boolean; accountCount: number }
+    >();
+
+    for (const p of presets) {
+      const accs = accounts.filter((a) => a.provider === p.id);
+      map.set(p.id, {
+        id: p.id,
+        displayName: p.displayName || p.name || p.id,
+        configured: accs.length > 0,
+        accountCount: accs.length,
+      });
+    }
+
+    for (const m of models) {
+      if (!map.has(m.provider)) {
+        const accs = accounts.filter((a) => a.provider === m.provider);
+        map.set(m.provider, {
+          id: m.provider,
+          displayName: m.provider,
+          configured: accs.length > 0,
+          accountCount: accs.length,
+        });
+      }
+    }
+
+    for (const a of accounts) {
+      if (!map.has(a.provider)) {
+        const accs = accounts.filter((x) => x.provider === a.provider);
+        map.set(a.provider, {
+          id: a.provider,
+          displayName: a.provider,
+          configured: true,
+          accountCount: accs.length,
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.configured !== b.configured) return a.configured ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [presets, models, accounts]);
+
+  // Compute available models for selected provider with search query filter
+  const availableModelsForProvider = useMemo(() => {
+    if (!pickerProvider) return [];
+    const list = models.filter((m) => m.provider === pickerProvider);
+    if (!modelSearchQuery.trim()) return list;
+    const q = modelSearchQuery.toLowerCase();
+    return list.filter(
+      (m) =>
+        m.displayName.toLowerCase().includes(q) ||
+        m.modelId.toLowerCase().includes(q)
+    );
+  }, [models, pickerProvider, modelSearchQuery]);
+
+  // Compute available accounts for selected provider
+  const availableAccountsForProvider = useMemo(() => {
+    if (!pickerProvider) return [];
+    return accounts.filter((a) => a.provider === pickerProvider);
+  }, [accounts, pickerProvider]);
 
   const moveCandidate = (comboId: string, index: number, direction: 'up' | 'down') => {
     const list = [...(reorderedCandidates[comboId] || [])];
@@ -140,23 +237,115 @@ export function CombosPage() {
   };
 
   const handleAddCandidateToDraft = () => {
-    if (!candidateToAdd.provider || !candidateToAdd.modelId) return;
+    const finalModelId = isCustomModel ? customModelId.trim() : pickerModelId.trim();
+    if (!pickerProvider || !finalModelId) return;
+
     setSelectedCandidates((prev) => [
       ...prev,
       {
-        provider: candidateToAdd.provider,
-        modelId: candidateToAdd.modelId,
+        provider: pickerProvider,
+        modelId: finalModelId,
         group: candidateGroup.trim() || 'main',
         weight: Math.max(1, Math.min(1000, Number(candidateWeight) || 1)),
+        accountId: pickerAccountId || null,
       },
     ]);
+
+    // Reset model selection
+    setPickerModelId('');
+    setCustomModelId('');
+    setIsCustomModel(false);
+    setPickerAccountId('');
   };
 
   const handleRemoveCandidateFromDraft = (index: number) => {
     setSelectedCandidates((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const handleCreateCombo = async (e: React.FormEvent) => {
+  const moveDraftCandidate = (index: number, direction: 'up' | 'down') => {
+    const list = [...selectedCandidates];
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= list.length) return;
+    const [item] = list.splice(index, 1);
+    if (!item) return;
+    list.splice(targetIndex, 0, item);
+    setSelectedCandidates(list);
+  };
+
+  const handleOpenCreateModal = () => {
+    setEditingCombo(null);
+    setName('');
+    setDescription('');
+    setIsEnabled(true);
+    setStrategy('fallback');
+    setMaxAttempts(3);
+    setDeadlineMs(60000);
+    setTtftTimeoutMs(15000);
+    setAllowFallback(true);
+    setSelectedCandidates([]);
+    const defaultProv = allProviders.find((p) => p.configured)?.id || (allProviders[0]?.id ?? '');
+    setPickerProvider(defaultProv);
+    setPickerModelId('');
+    setPickerAccountId('');
+    setCustomModelId('');
+    setIsCustomModel(false);
+    setModelSearchQuery('');
+    setCandidateGroup('main');
+    setCandidateWeight(1);
+    setMaxCostPerRequest('');
+    setMaxCostPerWindow('');
+    setMaxTokensPerRequest('');
+    setMaxTokensPerWindow('');
+    setWindowSeconds(3600);
+    setOnUnknownPrice('block');
+    setFormError(null);
+    setIsCreateModalOpen(true);
+  };
+
+  const handleOpenEditModal = (combo: Combo) => {
+    setEditingCombo(combo);
+    setName(combo.name);
+    setDescription(combo.description || '');
+    setIsEnabled(combo.enabled);
+    setStrategy(combo.strategy || 'fallback');
+    setMaxAttempts(combo.policy.maxAttempts);
+    setDeadlineMs(combo.policy.deadlineMs);
+    setTtftTimeoutMs(combo.policy.ttftTimeoutMs);
+    setAllowFallback(combo.policy.allowFallback);
+
+    const currentList = reorderedCandidates[combo.id] || combo.candidates || [];
+    setSelectedCandidates(
+      currentList.map((c: any) => ({
+        provider: c.provider,
+        modelId: c.modelId,
+        group: c.group || 'main',
+        weight: c.weight || 1,
+        accountId: Array.isArray(c.accountAllowlist) && c.accountAllowlist.length > 0 ? c.accountAllowlist[0] : null,
+      })),
+    );
+
+    const defaultProv = allProviders.find((p) => p.configured)?.id || (allProviders[0]?.id ?? '');
+    setPickerProvider(defaultProv);
+    setPickerModelId('');
+    setPickerAccountId('');
+    setCustomModelId('');
+    setIsCustomModel(false);
+    setModelSearchQuery('');
+    setCandidateGroup('main');
+    setCandidateWeight(1);
+
+    const budget = combo.budget as any;
+    setMaxCostPerRequest(budget?.max_cost_per_request ?? '');
+    setMaxCostPerWindow(budget?.max_cost_per_window ?? '');
+    setMaxTokensPerRequest(budget?.max_tokens_per_request ?? '');
+    setMaxTokensPerWindow(budget?.max_tokens_per_window ?? '');
+    setWindowSeconds(budget?.window_seconds ?? 3600);
+    setOnUnknownPrice(budget?.on_unknown_price ?? 'block');
+    setFormError(null);
+    setIsCreateModalOpen(true);
+  };
+
+  const handleSaveCombo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       setFormError('Combo name is required.');
@@ -188,10 +377,10 @@ export function CombosPage() {
           }
         : null;
 
-      await api.createCombo({
+      const payload = {
         name: name.trim(),
         description: description.trim() || null,
-        enabled: true,
+        enabled: isEnabled,
         strategy,
         budget: budgetPayload,
         policy: {
@@ -202,12 +391,26 @@ export function CombosPage() {
           requiredCapabilities: ['chat'],
           allowUnknownCapabilities: true,
         },
-        candidates: selectedCandidates,
-      } as any);
+        candidates: selectedCandidates.map((c) => ({
+          provider: c.provider,
+          modelId: c.modelId,
+          group: c.group || 'main',
+          weight: c.weight || 1,
+          accountAllowlist: c.accountId ? [c.accountId] : null,
+        })),
+      };
+
+      if (editingCombo) {
+        await api.updateCombo(editingCombo.id, payload as any);
+      } else {
+        await api.createCombo(payload as any);
+      }
 
       setIsCreateModalOpen(false);
+      setEditingCombo(null);
       setName('');
       setDescription('');
+      setIsEnabled(true);
       setStrategy('fallback');
       setMaxCostPerRequest('');
       setMaxCostPerWindow('');
@@ -216,7 +419,7 @@ export function CombosPage() {
       setSelectedCandidates([]);
       await fetchData();
     } catch (err: any) {
-      setFormError(err.message || 'Failed to create combo');
+      setFormError(err.message || (editingCombo ? 'Failed to update combo' : 'Failed to create combo'));
     } finally {
       setSaving(false);
     }
@@ -280,7 +483,7 @@ export function CombosPage() {
             Smart multi-provider virtual models with deterministic load-balancing, fallback, and routing strategies
           </p>
         </div>
-        <button className="btn btn-primary" onClick={() => setIsCreateModalOpen(true)}>
+        <button className="btn btn-primary" onClick={handleOpenCreateModal}>
           + Create Virtual Model
         </button>
       </div>
@@ -290,7 +493,7 @@ export function CombosPage() {
           title="No virtual models defined"
           message="Create a named combo (e.g. combo/default, combo/weighted or combo/smart) to configure routing across models."
           actionLabel="Create Virtual Model"
-          onAction={() => setIsCreateModalOpen(true)}
+          onAction={handleOpenCreateModal}
         />
       ) : (
         <div className="combos-list">
@@ -326,6 +529,13 @@ export function CombosPage() {
                   </div>
 
                   <div className="btn-group">
+                    <button
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => handleOpenEditModal(combo)}
+                      title="Edit combo configuration, strategy, budget, and candidates"
+                    >
+                      ✏️ Edit
+                    </button>
                     <button
                       className="btn btn-secondary btn-xs"
                       onClick={() => handleOpenExplain(combo)}
@@ -552,55 +762,135 @@ export function CombosPage() {
         </Modal>
       )}
 
-      {/* Create Combo Modal */}
+      {/* Create / Edit Combo Modal */}
       {isCreateModalOpen && (
-        <Modal title="Create Virtual Model" onClose={() => setIsCreateModalOpen(false)}>
-          <form onSubmit={handleCreateCombo} className="modal-form">
-            <div className="form-group">
-              <label>Virtual Model Name (Resolves as combo/&lt;name&gt;)</label>
-              <input
-                type="text"
-                className="form-control"
-                placeholder="e.g. default, reasoning, smart-router"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
+        <Modal
+          size="xl"
+          title={editingCombo ? `Edit Virtual Model (combo/${editingCombo.name})` : "Create Virtual Model"}
+          onClose={() => {
+            setIsCreateModalOpen(false);
+            setEditingCombo(null);
+          }}
+        >
+          <form onSubmit={handleSaveCombo} className="modal-form">
+            {/* Top Row: Name, Description & Status */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(200px, 1fr) minmax(280px, 1.8fr) auto',
+                gap: '1rem',
+                alignItems: 'flex-start',
+                marginBottom: '1rem',
+              }}
+            >
+              <div>
+                <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text)', marginBottom: '0.35rem', display: 'block' }}>
+                  Virtual Model Name <span style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}>(combo/&lt;name&gt;)</span>
+                </label>
+                <input
+                  type="text"
+                  className="form-control"
+                  placeholder="e.g. default, reasoning"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div>
+                <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text)', marginBottom: '0.35rem', display: 'block' }}>
+                  Description (Optional)
+                </label>
+                <input
+                  type="text"
+                  className="form-control"
+                  placeholder="e.g. Fast chat fallback chain (mini -> full)"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              </div>
+
+              <div style={{ paddingTop: '1.75rem' }}>
+                <label
+                  className="checkbox-label"
+                  style={{
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    padding: '0.45rem 0.75rem',
+                    background: 'rgba(255, 255, 255, 0.03)',
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                    borderRadius: '6px',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isEnabled}
+                    onChange={(e) => setIsEnabled(e.target.checked)}
+                  />
+                  <span>Active / Enabled</span>
+                </label>
+              </div>
             </div>
 
-            <div className="form-group">
-              <label>Description (Optional)</label>
-              <input
-                type="text"
-                className="form-control"
-                placeholder="e.g. Smart high-availability model for code generation"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </div>
+            {/* Routing Strategy & Policy Execution Bar */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(220px, 1.8fr) 90px 130px 130px auto',
+                gap: '0.85rem',
+                alignItems: 'flex-end',
+                marginBottom: '1rem',
+                background: 'rgba(255, 255, 255, 0.02)',
+                padding: '0.85rem 1rem',
+                borderRadius: '8px',
+                border: '1px solid rgba(255, 255, 255, 0.06)',
+              }}
+            >
+              <div>
+                <label
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    color: '#9ca3af',
+                    letterSpacing: '0.05em',
+                    textTransform: 'uppercase',
+                    marginBottom: '0.35rem',
+                    display: 'block',
+                  }}
+                >
+                  Routing Strategy
+                </label>
+                <select
+                  className="form-control"
+                  value={strategy}
+                  onChange={(e) => setStrategy(e.target.value)}
+                >
+                  {TIER1_STRATEGIES.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {/* Strategy Selector */}
-            <div className="form-group">
-              <label>Routing Strategy</label>
-              <select
-                className="form-control"
-                value={strategy}
-                onChange={(e) => setStrategy(e.target.value)}
-              >
-                {TIER1_STRATEGIES.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-              <span className="form-help">
-                All Tier 1 strategies return standard OpenAI-compatible completions and inherit automatic fallbacks and cooldown isolation.
-              </span>
-            </div>
-
-            <div className="form-row">
-              <div className="form-group">
-                <label>Max Attempts</label>
+              <div>
+                <label
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    color: '#9ca3af',
+                    letterSpacing: '0.05em',
+                    textTransform: 'uppercase',
+                    marginBottom: '0.35rem',
+                    display: 'block',
+                  }}
+                >
+                  Attempts
+                </label>
                 <input
                   type="number"
                   className="form-control"
@@ -610,18 +900,44 @@ export function CombosPage() {
                   onChange={(e) => setMaxAttempts(Number(e.target.value))}
                 />
               </div>
-              <div className="form-group">
-                <label>Global Deadline (ms)</label>
+
+              <div>
+                <label
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    color: '#9ca3af',
+                    letterSpacing: '0.05em',
+                    textTransform: 'uppercase',
+                    marginBottom: '0.35rem',
+                    display: 'block',
+                  }}
+                >
+                  Deadline (ms)
+                </label>
                 <input
                   type="number"
                   className="form-control"
-                  step="5000"
+                  step="1000"
                   value={deadlineMs}
                   onChange={(e) => setDeadlineMs(Number(e.target.value))}
                 />
               </div>
-              <div className="form-group">
-                <label>TTFT Timeout (ms)</label>
+
+              <div>
+                <label
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    color: '#9ca3af',
+                    letterSpacing: '0.05em',
+                    textTransform: 'uppercase',
+                    marginBottom: '0.35rem',
+                    display: 'block',
+                  }}
+                >
+                  TTFT (ms)
+                </label>
                 <input
                   type="number"
                   className="form-control"
@@ -630,76 +946,112 @@ export function CombosPage() {
                   onChange={(e) => setTtftTimeoutMs(Number(e.target.value))}
                 />
               </div>
+
+              <div style={{ paddingBottom: '0.45rem' }}>
+                <label
+                  className="checkbox-label"
+                  style={{
+                    fontSize: '0.8rem',
+                    whiteSpace: 'nowrap',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={allowFallback}
+                    onChange={(e) => setAllowFallback(e.target.checked)}
+                  />
+                  Allow Fallback
+                </label>
+              </div>
             </div>
 
-            <div className="form-group">
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={allowFallback}
-                  onChange={(e) => setAllowFallback(e.target.checked)}
-                />
-                Allow candidate fallback before stream commit
-              </label>
-            </div>
-
-            {/* Budget & Limits Panel (§6.5, §6.6, Task 11.2) */}
-            <div className="form-group" style={{ background: 'rgba(255,255,255,0.02)', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
-              <label style={{ fontWeight: 'bold', marginBottom: '0.5rem', display: 'block' }}>
-                Pre-Spend Budgets & Policies (Optional)
-              </label>
-
-              <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.5rem' }}>
+            {/* Pre-Spend Budgets & Guardrails */}
+            <details
+              style={{
+                background: 'rgba(255, 255, 255, 0.015)',
+                padding: '0.65rem 0.85rem',
+                borderRadius: '8px',
+                border: '1px solid rgba(255, 255, 255, 0.05)',
+                marginBottom: '1rem',
+              }}
+            >
+              <summary
+                style={{
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  color: 'var(--color-text-muted)',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                Pre-Spend Budgets & Rate Limit Guardrails (Optional)
+              </summary>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+                  gap: '0.75rem',
+                  marginTop: '0.75rem',
+                }}
+              >
                 <div>
-                  <label className="meta-text">Max Cost / Request ($)</label>
+                  <label className="meta-text" style={{ fontSize: '0.72rem', display: 'block', marginBottom: '0.25rem' }}>
+                    Max Cost/Req ($)
+                  </label>
                   <input
                     type="number"
                     step="0.001"
                     className="form-control form-control-sm"
-                    placeholder="e.g. 0.05"
+                    placeholder="0.05"
                     value={maxCostPerRequest}
                     onChange={(e) => setMaxCostPerRequest(e.target.value ? Number(e.target.value) : '')}
                   />
                 </div>
                 <div>
-                  <label className="meta-text">Max Cost / Window ($)</label>
+                  <label className="meta-text" style={{ fontSize: '0.72rem', display: 'block', marginBottom: '0.25rem' }}>
+                    Max Cost/Win ($)
+                  </label>
                   <input
                     type="number"
                     step="0.01"
                     className="form-control form-control-sm"
-                    placeholder="e.g. 5.00"
+                    placeholder="5.00"
                     value={maxCostPerWindow}
                     onChange={(e) => setMaxCostPerWindow(e.target.value ? Number(e.target.value) : '')}
                   />
                 </div>
-              </div>
-
-              <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.5rem' }}>
                 <div>
-                  <label className="meta-text">Max Tokens / Request</label>
+                  <label className="meta-text" style={{ fontSize: '0.72rem', display: 'block', marginBottom: '0.25rem' }}>
+                    Max Tok/Req
+                  </label>
                   <input
                     type="number"
                     className="form-control form-control-sm"
-                    placeholder="e.g. 8192"
+                    placeholder="8192"
                     value={maxTokensPerRequest}
                     onChange={(e) => setMaxTokensPerRequest(e.target.value ? Number(e.target.value) : '')}
                   />
                 </div>
                 <div>
-                  <label className="meta-text">Max Tokens / Window</label>
+                  <label className="meta-text" style={{ fontSize: '0.72rem', display: 'block', marginBottom: '0.25rem' }}>
+                    Max Tok/Win
+                  </label>
                   <input
                     type="number"
                     className="form-control form-control-sm"
-                    placeholder="e.g. 50000"
+                    placeholder="50000"
                     value={maxTokensPerWindow}
                     onChange={(e) => setMaxTokensPerWindow(e.target.value ? Number(e.target.value) : '')}
                   />
                 </div>
-              </div>
-
-              <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                 <div>
-                  <label className="meta-text">Window Duration (seconds)</label>
+                  <label className="meta-text" style={{ fontSize: '0.72rem', display: 'block', marginBottom: '0.25rem' }}>
+                    Window (sec)
+                  </label>
                   <input
                     type="number"
                     className="form-control form-control-sm"
@@ -708,99 +1060,421 @@ export function CombosPage() {
                   />
                 </div>
                 <div>
-                  <label className="meta-text">On Unknown Price</label>
+                  <label className="meta-text" style={{ fontSize: '0.72rem', display: 'block', marginBottom: '0.25rem' }}>
+                    Unpriced Action
+                  </label>
                   <select
                     className="form-control form-control-sm"
                     value={onUnknownPrice}
                     onChange={(e) => setOnUnknownPrice(e.target.value as any)}
                   >
-                    <option value="block">block (Default: reject if unpriced)</option>
-                    <option value="allow_and_flag">allow_and_flag (Proceed flagged)</option>
+                    <option value="block">block</option>
+                    <option value="allow_and_flag">allow_and_flag</option>
                   </select>
                 </div>
               </div>
-            </div>
+            </details>
 
-            {/* Candidate Selector */}
-            <div className="form-group">
-              <label>Add Candidate Model</label>
-              <div className="candidate-picker-row" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <select
-                  className="form-control"
-                  style={{ flex: 2, minWidth: '220px' }}
-                  value={`${candidateToAdd.provider}:::${candidateToAdd.modelId}`}
-                  onChange={(e) => {
-                    const [p, m] = e.target.value.split(':::');
-                    setCandidateToAdd({ provider: p || 'openai', modelId: m || 'gpt-4o' });
-                  }}
-                >
-                  {models.map((m) => (
-                    <option key={m.id} value={`${m.provider}:::${m.modelId}`}>
-                      {m.provider} — {m.displayName} ({m.modelId})
-                    </option>
-                  ))}
-                </select>
+            {/* 3-Step Candidate Picker (1. Provider -> 2. Model -> 3. Account) */}
+            <div
+              className="form-group"
+              style={{
+                background: 'rgba(255, 255, 255, 0.02)',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                borderRadius: '8px',
+                padding: '1rem',
+              }}
+            >
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                  gap: '0.85rem',
+                  marginBottom: '0.85rem',
+                }}
+              >
+                {/* 1. PROVIDER */}
+                <div>
+                  <label
+                    style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      color: '#9ca3af',
+                      letterSpacing: '0.05em',
+                      textTransform: 'uppercase',
+                      marginBottom: '0.35rem',
+                      display: 'block',
+                    }}
+                  >
+                    1. PROVIDER
+                  </label>
+                  <select
+                    className="form-control"
+                    value={pickerProvider}
+                    onChange={(e) => {
+                      setPickerProvider(e.target.value);
+                      setPickerModelId('');
+                      setCustomModelId('');
+                      setIsCustomModel(false);
+                      setPickerAccountId('');
+                      setModelSearchQuery('');
+                    }}
+                  >
+                    <option value="">Select provider</option>
+                    {allProviders.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.configured ? '⚡ ' : ''}{p.displayName} ({p.id}){p.configured ? ` · ${p.accountCount} acct` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                <input
-                  type="text"
-                  className="form-control"
-                  style={{ flex: 1, minWidth: '90px' }}
-                  placeholder="Group (main)"
-                  value={candidateGroup}
-                  onChange={(e) => setCandidateGroup(e.target.value)}
-                  title="Target group for smart routing rules (default: main)"
-                />
+                {/* 2. MODEL */}
+                <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: '0.35rem',
+                    }}
+                  >
+                    <label
+                      style={{
+                        fontSize: '0.75rem',
+                        fontWeight: 700,
+                        color: '#9ca3af',
+                        letterSpacing: '0.05em',
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      2. MODEL
+                    </label>
+                    {pickerProvider && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        style={{ fontSize: '0.7rem', padding: '1px 6px', color: '#a78bfa' }}
+                        onClick={() => setIsCustomModel((v) => !v)}
+                      >
+                        {isCustomModel ? 'Choose from list' : '+ Custom ID'}
+                      </button>
+                    )}
+                  </div>
 
-                <input
-                  type="number"
-                  className="form-control"
-                  style={{ width: '90px' }}
-                  min="1"
-                  max="1000"
-                  placeholder="Weight"
-                  value={candidateWeight}
-                  onChange={(e) => setCandidateWeight(Number(e.target.value))}
-                  title="Weight (1-1000) for weighted round-robin"
-                />
+                  {!pickerProvider ? (
+                    <select className="form-control" disabled>
+                      <option>Pick provider first</option>
+                    </select>
+                  ) : isCustomModel ? (
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g. meta-llama/llama-3.3-70b-instruct"
+                      value={customModelId}
+                      onChange={(e) => setCustomModelId(e.target.value)}
+                      autoFocus
+                    />
+                  ) : (
+                    <div>
+                      <select
+                        className="form-control"
+                        value={pickerModelId}
+                        onChange={(e) => setPickerModelId(e.target.value)}
+                      >
+                        <option value="">
+                          {availableModelsForProvider.length === 0
+                            ? 'No models registered (use + Custom ID)'
+                            : `Select model (${availableModelsForProvider.length} available)...`}
+                        </option>
+                        {availableModelsForProvider.map((m) => (
+                          <option key={m.id} value={m.modelId}>
+                            {m.displayName} ({m.modelId}) {isModelFree(m) ? '· [FREE]' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {models.filter((m) => m.provider === pickerProvider).length > 6 && (
+                        <input
+                          type="text"
+                          className="form-control form-control-sm"
+                          placeholder="Search provider models (e.g. free, gemini)..."
+                          value={modelSearchQuery}
+                          onChange={(e) => setModelSearchQuery(e.target.value)}
+                          style={{ marginTop: '0.35rem', fontSize: '0.75rem' }}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. ACCOUNT */}
+                <div>
+                  <label
+                    style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      color: '#9ca3af',
+                      letterSpacing: '0.05em',
+                      textTransform: 'uppercase',
+                      marginBottom: '0.35rem',
+                      display: 'block',
+                    }}
+                  >
+                    3. ACCOUNT
+                  </label>
+                  <select
+                    className="form-control"
+                    value={pickerAccountId}
+                    onChange={(e) => setPickerAccountId(e.target.value)}
+                    disabled={!pickerProvider}
+                  >
+                    <option value="">Automatically select account at runtime</option>
+                    {availableAccountsForProvider.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        Pinned: {acc.label} ({acc.maskedIdentity || acc.id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Optional Group & Weight controls */}
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '0.75rem',
+                  marginBottom: '0.85rem',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Group:</span>
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    style={{ width: '100px' }}
+                    placeholder="main"
+                    value={candidateGroup}
+                    onChange={(e) => setCandidateGroup(e.target.value)}
+                    title="Target group for smart routing rules (default: main)"
+                  />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Weight:</span>
+                  <input
+                    type="number"
+                    className="form-control form-control-sm"
+                    style={{ width: '80px' }}
+                    min="1"
+                    max="1000"
+                    placeholder="Weight"
+                    value={candidateWeight}
+                    onChange={(e) => setCandidateWeight(Number(e.target.value))}
+                    title="Weight (1-1000) for weighted round-robin"
+                  />
+                </div>
+              </div>
+
+              {/* PREVIEW BOX & ADD STEP BUTTON */}
+              <div
+                style={{
+                  background: 'rgba(0, 0, 0, 0.25)',
+                  border: '1px solid rgba(255, 255, 255, 0.06)',
+                  borderRadius: '6px',
+                  padding: '0.75rem 1rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '1rem',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ flex: 1, minWidth: '240px' }}>
+                  <div
+                    style={{
+                      fontSize: '0.7rem',
+                      fontWeight: 700,
+                      color: '#9ca3af',
+                      letterSpacing: '0.05em',
+                      marginBottom: '0.25rem',
+                    }}
+                  >
+                    PREVIEW
+                  </div>
+                  {pickerProvider && (isCustomModel ? customModelId.trim() : pickerModelId) ? (
+                    <div
+                      style={{
+                        fontSize: '0.85rem',
+                        color: '#e5e7eb',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: '0.4rem',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <span>
+                        <strong style={{ textTransform: 'capitalize' }}>{pickerProvider}</strong> /{' '}
+                        <code>{isCustomModel ? customModelId.trim() : pickerModelId}</code>
+                      </span>
+                      {pickerAccountId ? (
+                        <span className="candidate-meta-tag" style={{ color: '#93c5fd' }}>
+                          Pinned: {accounts.find((a) => a.id === pickerAccountId)?.label || pickerAccountId}
+                        </span>
+                      ) : (
+                        <span className="candidate-meta-tag">Runtime Account Selection</span>
+                      )}
+                      <span className="candidate-meta-tag">group: {candidateGroup || 'main'}</span>
+                      {candidateWeight > 1 && (
+                        <span className="candidate-meta-tag">weight: {candidateWeight}</span>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        fontSize: '0.8rem',
+                        color: 'var(--color-text-muted)',
+                      }}
+                    >
+                      Preview next step (select provider and model above)
+                    </div>
+                  )}
+                </div>
 
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  className="btn btn-primary btn-sm"
+                  style={{
+                    background: '#7c3aed',
+                    borderColor: '#6d28d9',
+                    fontWeight: 600,
+                    padding: '0.5rem 1.25rem',
+                    whiteSpace: 'nowrap',
+                  }}
+                  disabled={
+                    !pickerProvider ||
+                    (!isCustomModel && !pickerModelId) ||
+                    (isCustomModel && !customModelId.trim())
+                  }
                   onClick={handleAddCandidateToDraft}
                 >
-                  + Add
+                  + Add step
                 </button>
               </div>
             </div>
 
-            {/* Draft Candidates List */}
+            {/* Configured Candidates List */}
             {selectedCandidates.length > 0 && (
-              <div className="draft-candidates">
-                <span className="draft-label">
-                  Configured Candidates ({selectedCandidates.length}):
-                </span>
-                {selectedCandidates.map((cand, idx) => (
-                  <div key={idx} className="draft-candidate-item">
-                    <span>
-                      #{idx + 1}: <strong>{cand.provider}</strong> / {cand.modelId}
-                      <span className="candidate-meta-tag" style={{ marginLeft: '0.5rem' }}>
-                        group: {cand.group}
-                      </span>
-                      {cand.weight > 1 && (
-                        <span className="candidate-meta-tag" style={{ marginLeft: '0.35rem' }}>
-                          weight: {cand.weight}
-                        </span>
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-xs text-danger"
-                      onClick={() => handleRemoveCandidateFromDraft(idx)}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
+              <div className="draft-candidates" style={{ marginTop: '1rem' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '0.5rem',
+                  }}
+                >
+                  <span className="draft-label" style={{ fontWeight: 600 }}>
+                    Configured Steps ({selectedCandidates.length}):
+                  </span>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                    Evaluated sequentially in priority order
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  {selectedCandidates.map((cand, idx) => {
+                    const pinnedAcc = cand.accountId
+                      ? accounts.find((a) => a.id === cand.accountId)
+                      : null;
+                    return (
+                      <div
+                        key={idx}
+                        className="draft-candidate-step-card"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '0.65rem 0.85rem',
+                          background: 'rgba(255, 255, 255, 0.03)',
+                          border: '1px solid rgba(255, 255, 255, 0.08)',
+                          borderRadius: '6px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                          <span
+                            style={{
+                              color: 'var(--color-text-muted)',
+                              fontFamily: 'monospace',
+                              fontSize: '0.85rem',
+                            }}
+                          >
+                            ::: {idx + 1}
+                          </span>
+                          <div>
+                            <div style={{ fontWeight: 600, fontSize: '0.875rem', color: '#f3f4f6' }}>
+                              <span style={{ textTransform: 'capitalize' }}>{cand.provider}</span> /{' '}
+                              <code>{cand.modelId}</code>
+                            </div>
+                            <div
+                              style={{
+                                fontSize: '0.75rem',
+                                color: 'var(--color-text-muted)',
+                                marginTop: '2px',
+                                display: 'flex',
+                                gap: '0.4rem',
+                                alignItems: 'center',
+                              }}
+                            >
+                              {pinnedAcc ? (
+                                <span style={{ color: '#93c5fd' }}>
+                                  Pinned: {pinnedAcc.label} ({pinnedAcc.maskedIdentity || pinnedAcc.id})
+                                </span>
+                              ) : (
+                                <span>Runtime Account Selection</span>
+                              )}
+                              <span>·</span>
+                              <span>group: {cand.group}</span>
+                              {cand.weight > 1 && <span>· weight: {cand.weight}</span>}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            disabled={idx === 0}
+                            onClick={() => moveDraftCandidate(idx, 'up')}
+                            title="Move Up"
+                            style={{ fontSize: '0.85rem', padding: '2px 8px' }}
+                          >
+                            ▲
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            disabled={idx === selectedCandidates.length - 1}
+                            onClick={() => moveDraftCandidate(idx, 'down')}
+                            title="Move Down"
+                            style={{ fontSize: '0.85rem', padding: '2px 8px' }}
+                          >
+                            ▼
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs text-danger"
+                            onClick={() => handleRemoveCandidateFromDraft(idx)}
+                            title="Remove candidate"
+                            style={{ fontSize: '0.95rem', padding: '2px 8px', color: '#f87171' }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -810,12 +1484,15 @@ export function CombosPage() {
               <button
                 type="button"
                 className="btn btn-ghost"
-                onClick={() => setIsCreateModalOpen(false)}
+                onClick={() => {
+                  setIsCreateModalOpen(false);
+                  setEditingCombo(null);
+                }}
               >
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving}>
-                {saving ? 'Creating...' : 'Create Virtual Model'}
+                {saving ? 'Saving...' : editingCombo ? 'Save Changes' : 'Create Virtual Model'}
               </button>
             </div>
           </form>

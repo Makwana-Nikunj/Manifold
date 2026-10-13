@@ -1,4 +1,4 @@
-import type { EnvironmentConfig, Secret } from '@manifold/shared';
+import { Secret, type EnvironmentConfig } from '@manifold/shared';
 import { decryptCredentials, parseKeyRing, type KeyRing } from '../crypto/encryption.js';
 import {
   accountsRepo,
@@ -12,6 +12,7 @@ import {
   type Model,
 } from '../db/repositories.js';
 import { healthTracker } from '../observability/index.js';
+import { extractAccountApiKey } from '../services/credentials/oauth-strategy.js';
 
 export interface DecryptedAccount {
   id: string;
@@ -22,6 +23,8 @@ export interface DecryptedAccount {
   priority: number;
   enabled: boolean;
   status: string;
+  authType?: string;
+  expiresAt?: number | null;
   lastCheckedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -73,6 +76,32 @@ export class SnapshotManager {
   }
 
   /**
+   * Patches account credentials in memory after a background OAuth refresh (Rule R-60, §5.7).
+   */
+  public patchAccountCredentials(
+    accountId: string,
+    accessToken: Secret,
+    expiresAt: number | null,
+    status = 'healthy',
+  ): void {
+    if (!this.currentSnapshot) return;
+    const account = this.currentSnapshot.accounts.get(accountId);
+    if (account) {
+      account.credentials = accessToken;
+      account.expiresAt = expiresAt;
+      account.status = status;
+    }
+  }
+
+  public updateAccountStatus(accountId: string, status: string): void {
+    if (!this.currentSnapshot) return;
+    const account = this.currentSnapshot.accounts.get(accountId);
+    if (account) {
+      account.status = status;
+    }
+  }
+
+  /**
    * Load the snapshot initially or refresh if database version has changed.
    * Atomic swap ensures readers never see intermediate states.
    */
@@ -84,6 +113,7 @@ export class SnapshotManager {
     this.isRefreshing = true;
     try {
       const dbVersion = await settingsRepo.getConfigVersion(this.db);
+      healthTracker.markDbSuccess();
 
       // If we already have a loaded snapshot and DB version hasn't changed, just mark fresh
       if (this.currentSnapshot && this.currentSnapshot.version === dbVersion) {
@@ -107,13 +137,27 @@ export class SnapshotManager {
       const accounts = new Map<string, DecryptedAccount>();
       for (const acc of rawAccounts) {
         let credentials: Secret;
+        let expiresAt: number | null = null;
         try {
-          credentials = decryptCredentials(
+          const rawSecret = decryptCredentials(
             acc.credentialsEnc,
             acc.id,
             acc.encKeyVersion,
             this.keyring,
           );
+
+          // R-60: The refresh token never enters the ConfigSnapshot.
+          // For OAuth accounts, snapshot carries accessToken and expiresAt only.
+          const tokenStr = extractAccountApiKey(rawSecret.unwrap());
+          credentials = new Secret(tokenStr);
+          if (acc.authType && acc.authType.startsWith('oauth2')) {
+            try {
+              const parsed = JSON.parse(rawSecret.unwrap());
+              expiresAt = parsed.expiresAt ?? (acc.oauthMeta as any)?.expires_at ?? null;
+            } catch {
+              // ignore
+            }
+          }
         } catch (err) {
           process.stderr.write(
             `[snapshot-warning] Failed to decrypt account ${acc.id}: ${(err as Error).message}\n`,
@@ -130,6 +174,8 @@ export class SnapshotManager {
           priority: acc.priority,
           enabled: acc.enabled,
           status: acc.status,
+          authType: acc.authType,
+          expiresAt,
           lastCheckedAt: acc.lastCheckedAt,
           createdAt: acc.createdAt,
           updatedAt: acc.updatedAt,

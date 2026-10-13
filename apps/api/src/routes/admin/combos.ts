@@ -120,7 +120,7 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       }
 
       const updateData: Parameters<typeof combosRepo.update>[2] = {};
-      const { name, description, enabled, strategy, strategyConfig, budget, policy } =
+      const { name, description, enabled, strategy, strategyConfig, budget, policy, candidates } =
         parseResult.data;
 
       if (name !== undefined) updateData.name = name;
@@ -131,6 +131,14 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       if (budget !== undefined) updateData.budget = budget;
       if (policy !== undefined) updateData.policy = policy;
 
+      const candidatesToValidate = candidates ?? existing.candidates.map((c) => ({
+        provider: c.provider,
+        modelId: c.modelId,
+        group: c.group,
+        weight: c.weight,
+        accountAllowlist: c.accountAllowlist,
+      }));
+
       const validation = validateComboConfig(
         {
           name: name ?? existing.name,
@@ -138,13 +146,7 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
           strategyConfig: strategyConfig !== undefined ? strategyConfig : existing.strategyConfig,
           budget: budget !== undefined ? budget : existing.budget,
           policy: policy !== undefined ? policy : existing.policy,
-          candidates: existing.candidates.map((c) => ({
-            provider: c.provider,
-            modelId: c.modelId,
-            group: c.group,
-            weight: c.weight,
-            accountAllowlist: c.accountAllowlist,
-          })),
+          candidates: candidatesToValidate,
         },
         getSnapshotManager()?.getSnapshot(),
       );
@@ -153,6 +155,16 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
           code: ErrorCode.INVALID_COMBO,
           message: `Combo update invalid: ${validation.errors.join('; ')}`,
           status: 400,
+        });
+      }
+
+      if (candidates !== undefined) {
+        await combosRepo.setCandidates(db, id, candidates, {
+          action: 'update_combo_candidates',
+          actor: 'admin',
+          targetType: 'combo',
+          targetId: id,
+          details: { candidateCount: candidates.length },
         });
       }
 

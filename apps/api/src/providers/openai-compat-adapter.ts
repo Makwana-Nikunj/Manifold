@@ -109,19 +109,19 @@ export class OpenAICompatAdapter implements ProviderAdapter {
     outboundBody['model'] = servingModel;
 
     // Role mapping quirk
-    if (preset.quirks?.noDeveloperRole && Array.isArray(outboundBody['messages'])) {
+    if (preset.quirks?.['noDeveloperRole'] && Array.isArray(outboundBody['messages'])) {
       outboundBody['messages'] = (
         outboundBody['messages'] as Array<{ role: string; [key: string]: unknown }>
       ).map((m) => (m.role === 'developer' ? { ...m, role: 'system' } : m));
     }
 
     // Reasoning effort quirk
-    if (preset.quirks?.noReasoningEffort) {
+    if (preset.quirks?.['noReasoningEffort']) {
       delete outboundBody['reasoning_effort'];
     }
 
     // Always request usage upstream for streaming metering (§6.6)
-    if (req.stream && !preset.quirks?.noStreamOptions) {
+    if (req.stream && !preset.quirks?.['noStreamOptions']) {
       outboundBody['stream_options'] = { include_usage: true };
     }
 
@@ -371,6 +371,47 @@ export class OpenAICompatAdapter implements ProviderAdapter {
       };
     }
 
+    const lower = message.toLowerCase();
+    const respBodyLower = (responseBody ?? '').toLowerCase();
+    const combined = `${lower} ${respBodyLower}`;
+
+    // Quota / credit exhaustion (Task 9A.5, §6.4)
+    if (
+      status === 402 ||
+      combined.includes('insufficient_quota') ||
+      combined.includes('quota_exceeded') ||
+      combined.includes('exceeded your current quota') ||
+      combined.includes('credit balance is too low') ||
+      combined.includes('credits_exhausted') ||
+      combined.includes('billing_not_active') ||
+      combined.includes('out of credits') ||
+      combined.includes('usage limit exceeded') ||
+      combined.includes('free tier limit') ||
+      combined.includes('insufficient credit')
+    ) {
+      return {
+        category: 'quota_exhausted',
+        retryable: false,
+        message,
+        statusCode: status ?? 429,
+      };
+    }
+
+    // OAuth / token revocation needing re-authentication (Task 9A.5, §6.4)
+    if (
+      combined.includes('token_expired') ||
+      combined.includes('invalid_grant') ||
+      combined.includes('needs_reauth') ||
+      combined.includes('re-authenticate')
+    ) {
+      return {
+        category: 'needs_reauth',
+        retryable: false,
+        message,
+        statusCode: status ?? 401,
+      };
+    }
+
     if (status === 429) {
       return {
         category: 'rate_limited',
@@ -407,7 +448,6 @@ export class OpenAICompatAdapter implements ProviderAdapter {
       };
     }
 
-    const lower = message.toLowerCase();
     const errName = errorObj.name?.toLowerCase() ?? '';
     if (
       lower.includes('abort') ||

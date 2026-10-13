@@ -160,7 +160,12 @@ export function planRoute(
       // Find eligible accounts for this candidate's provider
       const providerAccounts = Array.from(snapshot.accounts.values())
         .filter((acc) => acc.enabled && acc.provider === cand.provider)
-        .filter((acc) => acc.status !== 'disabled' && acc.status !== 'auth_failed')
+        .filter(
+          (acc) =>
+            acc.status !== 'disabled' &&
+            acc.status !== 'auth_failed' &&
+            acc.status !== 'needs_reauth',
+        )
         .filter((acc) => {
           if (!cand.accountAllowlist || cand.accountAllowlist.length === 0) return true;
           return cand.accountAllowlist.includes(acc.id);
@@ -355,7 +360,12 @@ export function planRoute(
   // Find eligible accounts for provider
   const accounts = Array.from(snapshot.accounts.values())
     .filter((acc) => acc.enabled && acc.provider === targetProvider)
-    .filter((acc) => acc.status !== 'disabled' && acc.status !== 'auth_failed')
+    .filter(
+      (acc) =>
+        acc.status !== 'disabled' &&
+        acc.status !== 'auth_failed' &&
+        acc.status !== 'needs_reauth',
+    )
     .sort((a, b) => a.priority - b.priority);
 
   if (accounts.length === 0) {

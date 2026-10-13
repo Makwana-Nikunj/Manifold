@@ -8,6 +8,7 @@ export interface SessionPayload {
   authenticated: true;
   issuedAt: number;
   exp: number;
+  sessionId: string;
 }
 
 /**
@@ -31,11 +32,16 @@ export async function hashAdminPassword(password: string): Promise<string> {
 /**
  * Creates a signed stateless session token.
  */
-export function createSessionToken(sessionSecret: string, now = Date.now()): string {
+export function createSessionToken(
+  sessionSecret: string,
+  now = Date.now(),
+  customSessionId?: string,
+): string {
   const payload: SessionPayload = {
     authenticated: true,
     issuedAt: now,
     exp: now + SESSION_DURATION_MS,
+    sessionId: customSessionId || crypto.randomUUID(),
   };
   const payloadStr = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const signature = crypto
@@ -75,7 +81,12 @@ export function verifySessionToken(
     ) as Partial<SessionPayload>;
     if (payload.authenticated !== true || typeof payload.exp !== 'number') return null;
     if (now > payload.exp) return null;
-    return payload as SessionPayload;
+    return {
+      authenticated: true,
+      issuedAt: payload.issuedAt ?? now,
+      exp: payload.exp,
+      sessionId: payload.sessionId || `legacy_${payload.issuedAt ?? now}`,
+    };
   } catch {
     return null;
   }

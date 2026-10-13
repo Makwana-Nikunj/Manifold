@@ -27,6 +27,7 @@ export class UsageBuffer {
   private droppedStepsCount = 0;
   private isFlushing = false;
   private isStopped = false;
+  private currentFlushPromise: Promise<void> | null = null;
 
   constructor(opts?: UsageBufferOptions) {
     this.maxEventsSize = opts?.maxSize ?? 5000;
@@ -103,40 +104,53 @@ export class UsageBuffer {
    * Flush pending events and steps from the buffer to Neon PostgreSQL.
    */
   public async flush(): Promise<void> {
-    if (this.isFlushing || (this.buffer.length === 0 && this.stepsBuffer.length === 0)) return;
+    while (this.isFlushing) {
+      if (this.currentFlushPromise) {
+        await this.currentFlushPromise;
+      } else {
+        break;
+      }
+    }
+
+    if (this.buffer.length === 0 && this.stepsBuffer.length === 0) return;
     this.isFlushing = true;
 
-    // Drain current buffers
-    const batchEvents = this.buffer.splice(0, this.buffer.length);
-    const batchSteps = this.stepsBuffer.splice(0, this.stepsBuffer.length);
+    this.currentFlushPromise = (async () => {
+      // Drain current buffers
+      const batchEvents = this.buffer.splice(0, this.buffer.length);
+      const batchSteps = this.stepsBuffer.splice(0, this.stepsBuffer.length);
 
-    try {
-      const db = getDb();
-      if (batchEvents.length > 0) {
-        await usageRepo.insertBatch(db, batchEvents);
+      try {
+        const db = getDb();
+        if (batchEvents.length > 0) {
+          await usageRepo.insertBatch(db, batchEvents);
+        }
+        if (batchSteps.length > 0) {
+          await usageRepo.insertStepsBatch(db, batchSteps);
+        }
+      } catch (err) {
+        logger.warn(
+          { err, batchEventsSize: batchEvents.length, batchStepsSize: batchSteps.length },
+          'Failed to flush usage events to database; re-queueing events',
+        );
+        // Re-queue items that fit back into buffers
+        const roomEvents = this.maxEventsSize - this.buffer.length;
+        if (roomEvents > 0) {
+          const toRequeue = batchEvents.slice(-roomEvents);
+          this.buffer.unshift(...toRequeue);
+        }
+        const roomSteps = this.maxStepsSize - this.stepsBuffer.length;
+        if (roomSteps > 0) {
+          const toRequeueSteps = batchSteps.slice(-roomSteps);
+          this.stepsBuffer.unshift(...toRequeueSteps);
+        }
       }
-      if (batchSteps.length > 0) {
-        await usageRepo.insertStepsBatch(db, batchSteps);
-      }
-    } catch (err) {
-      logger.warn(
-        { err, batchEventsSize: batchEvents.length, batchStepsSize: batchSteps.length },
-        'Failed to flush usage events to database; re-queueing events',
-      );
-      // Re-queue items that fit back into buffers
-      const roomEvents = this.maxEventsSize - this.buffer.length;
-      if (roomEvents > 0) {
-        const toRequeue = batchEvents.slice(-roomEvents);
-        this.buffer.unshift(...toRequeue);
-      }
-      const roomSteps = this.maxStepsSize - this.stepsBuffer.length;
-      if (roomSteps > 0) {
-        const toRequeueSteps = batchSteps.slice(-roomSteps);
-        this.stepsBuffer.unshift(...toRequeueSteps);
-      }
-    } finally {
+    })().finally(() => {
       this.isFlushing = false;
-    }
+      this.currentFlushPromise = null;
+    });
+
+    await this.currentFlushPromise;
   }
 
   public getStats() {

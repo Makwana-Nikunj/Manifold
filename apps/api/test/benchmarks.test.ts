@@ -264,6 +264,7 @@ describe('Phase 14: Performance Benchmark Suite (§6.15, Profiles A–I)', () =>
 
     // Persist benchmark results into docs/benchmarks.md
     const reportPath = path.resolve(process.cwd(), 'docs/benchmarks.md');
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
     fs.writeFileSync(reportPath, report, 'utf8');
 
     expect(fs.existsSync(reportPath)).toBe(true);

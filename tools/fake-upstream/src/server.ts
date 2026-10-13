@@ -10,6 +10,15 @@ export interface FakeBehaviorConfig {
   slowFirstEventMs?: number;
   midStreamDisconnect?: boolean;
   accountOverrides?: Record<string, FakeBehaviorConfig>;
+  // OAuth behavior injection
+  oauthDevicePollCount?: number;
+  oauthSlowDown?: boolean;
+  oauthDeny?: boolean;
+  oauthExpire?: boolean;
+  oauthInvalidGrant?: boolean;
+  oauthTokenError?: boolean;
+  oauthSub?: string;
+  oauthEmail?: string;
 }
 
 /**
@@ -24,6 +33,7 @@ export function createFakeUpstreamServer(port = 0): Promise<{
   resetConfig: () => void;
 }> {
   let activeConfig: FakeBehaviorConfig = {};
+  let devicePollCounter = 0;
 
   const server = http.createServer((req, res) => {
     req.on('error', () => {});
@@ -122,9 +132,278 @@ export function createFakeUpstreamServer(port = 0): Promise<{
 
     let parsedBody: Record<string, unknown> = {};
     try {
-      parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      if (rawBody.trim().startsWith('{')) {
+        parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
+      } else if (rawBody) {
+        const params = new URLSearchParams(rawBody);
+        parsedBody = Object.fromEntries(params.entries());
+      }
     } catch {
       // ignore
+    }
+
+    // -------------------------------------------------------------------------
+    // OAuth Endpoints (support both /oauth/* and /v1/oauth/*)
+    // -------------------------------------------------------------------------
+    const cleanPath = url.pathname.replace(/^\/v1/, '');
+
+    // 1. Authorize (PKCE)
+    if (cleanPath === '/oauth/authorize') {
+      const state = url.searchParams.get('state') ?? '';
+      const redirectUri = url.searchParams.get('redirect_uri') ?? '';
+      const simulateError = url.searchParams.get('simulate_error');
+
+      if (simulateError) {
+        const dest = new URL(redirectUri);
+        dest.searchParams.set('error', simulateError);
+        dest.searchParams.set('state', state);
+        res.writeHead(302, { Location: dest.toString() });
+        res.end();
+        return;
+      }
+
+      const dest = new URL(redirectUri);
+      dest.searchParams.set('code', 'fake_auth_code_' + Math.random().toString(36).substring(2, 10));
+      dest.searchParams.set('state', state);
+      res.writeHead(302, { Location: dest.toString() });
+      res.end();
+      return;
+    }
+
+    // 2. Token (Exchange authorization_code or refresh_token)
+    if (cleanPath === '/oauth/token') {
+      if (config.oauthTokenError) {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'server_error', error_description: 'Injected token error' }));
+        return;
+      }
+
+      const grantType = (parsedBody['grant_type'] as string) ?? '';
+
+      if (grantType === 'refresh_token') {
+        const refreshToken = parsedBody['refresh_token'] as string;
+        if (config.oauthInvalidGrant || refreshToken === 'invalid_grant' || refreshToken?.includes('revoked')) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'Token revoked or invalid' }));
+          return;
+        }
+
+        const now = Date.now();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: `fake_access_token_rotated_${now}`,
+            token_type: 'bearer',
+            expires_in: 3600,
+            refresh_token: `fake_refresh_token_rotated_${now}`,
+            scope: 'api.read',
+          }),
+        );
+        return;
+      }
+
+      if (grantType === 'authorization_code') {
+        const code = parsedBody['code'] as string;
+        if (code === 'invalid_code' || config.oauthDeny) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'Invalid authorization code' }));
+          return;
+        }
+
+        const now = Date.now();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: `fake_access_token_initial_${now}`,
+            token_type: 'bearer',
+            expires_in: 3600,
+            refresh_token: `fake_refresh_token_initial_${now}`,
+            scope: 'api.read',
+          }),
+        );
+        return;
+      }
+
+      if (grantType === 'urn:ietf:params:oauth:grant-type:device_code') {
+        devicePollCounter++;
+
+        if (config.oauthDeny) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'access_denied' }));
+          return;
+        }
+
+        if (config.oauthExpire) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'expired_token' }));
+          return;
+        }
+
+        const threshold = config.oauthDevicePollCount ?? 2;
+        if (devicePollCounter < threshold) {
+          if (config.oauthSlowDown) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'slow_down' }));
+            return;
+          }
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'authorization_pending' }));
+          return;
+        }
+
+        const now = Date.now();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: `fake_device_access_token_${now}`,
+            token_type: 'bearer',
+            expires_in: 3600,
+            refresh_token: `fake_device_refresh_token_${now}`,
+            scope: 'api.read',
+          }),
+        );
+        return;
+      }
+
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unsupported_grant_type' }));
+      return;
+    }
+
+    // 3. Device Start
+    if (cleanPath === '/oauth/device') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          device_code: 'fake_device_code_' + Math.random().toString(36).substring(2, 10),
+          user_code: 'ABCD-EFGH',
+          verification_uri: `http://${req.headers.host ?? 'localhost'}/device`,
+          expires_in: 600,
+          interval: 1,
+        }),
+      );
+      return;
+    }
+
+    // 4. Device Token Poll
+    if (cleanPath === '/oauth/device/token') {
+      devicePollCounter++;
+
+      if (config.oauthDeny) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'access_denied' }));
+        return;
+      }
+
+      if (config.oauthExpire) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'expired_token' }));
+        return;
+      }
+
+      const threshold = config.oauthDevicePollCount ?? 2;
+      if (devicePollCounter < threshold) {
+        if (config.oauthSlowDown) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'slow_down' }));
+          return;
+        }
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'authorization_pending' }));
+        return;
+      }
+
+      const now = Date.now();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: `fake_device_access_token_${now}`,
+          token_type: 'bearer',
+          expires_in: 3600,
+          refresh_token: `fake_device_refresh_token_${now}`,
+          scope: 'api.read',
+        }),
+      );
+      return;
+    }
+
+    // 4b. Kilo Code Device Start
+    if (cleanPath === '/api/device-auth/codes' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          code: 'kilo_code_' + Math.random().toString(36).substring(2, 10),
+          user_code: 'KILO-' + Math.random().toString(36).substring(2, 6).toUpperCase(),
+          verification_url: 'http://localhost:4000/device',
+          verificationUrl: 'http://localhost:4000/device',
+          expiresIn: 600,
+          interval: 1,
+        }),
+      );
+      return;
+    }
+
+    // 4c. Kilo Code Device Poll
+    if (cleanPath.startsWith('/api/device-auth/codes/') && req.method === 'GET') {
+      devicePollCounter++;
+      if (config.oauthDeny) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'access_denied' }));
+        return;
+      }
+      if (config.oauthExpire) {
+        res.writeHead(410, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'expired_token' }));
+        return;
+      }
+
+      const threshold = config.oauthDevicePollCount ?? 2;
+      if (devicePollCounter < threshold) {
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'pending' }));
+        return;
+      }
+
+      const now = Date.now();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          token: `kilo_jwt_token_${now}`,
+          expiresIn: 3600,
+          user: {
+            id: 'kilo_user_123',
+            email: 'dev@kilo.ai',
+          },
+        }),
+      );
+      return;
+    }
+
+    // 5. Revoke
+    if (cleanPath === '/oauth/revoke') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'revoked' }));
+      return;
+    }
+
+    // 6. Userinfo / Identity
+    if (cleanPath === '/oauth/userinfo') {
+      const authHeader = req.headers['authorization'] ?? '';
+      if (!authHeader.startsWith('Bearer ')) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          sub: config.oauthSub ?? 'fake_oauth_user_1',
+          email: config.oauthEmail ?? 'user@example.com',
+          name: 'Fake OAuth User',
+        }),
+      );
+      return;
     }
 
     const isChat = url.pathname.endsWith('/chat/completions');
@@ -272,6 +551,7 @@ export function createFakeUpstreamServer(port = 0): Promise<{
         },
         resetConfig: () => {
           activeConfig = {};
+          devicePollCounter = 0;
         },
       });
     });

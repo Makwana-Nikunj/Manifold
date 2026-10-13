@@ -5,30 +5,63 @@ export interface HealthStatus {
   config_stale?: boolean;
 }
 
+export interface Notice {
+  type: 'data_policy' | 'terms' | 'quirk' | 'info';
+  title: string;
+  message: string;
+}
+
+export interface CredentialField {
+  key: string;
+  label: string;
+  type: 'text' | 'password';
+  required?: boolean;
+  placeholder?: string;
+  description?: string;
+}
+
 export interface ProviderPreset {
   id: string;
   displayName: string;
+  name?: string;
   baseUrl: string;
-  authHeader: string;
-  category?: 'cloud' | 'local' | 'compatible';
+  authHeader?: string;
+  category: 'api_key' | 'oauth' | 'cloud' | 'compatible' | 'local';
+  authType: 'api_key' | 'oauth2_pkce' | 'oauth2_device' | 'cloud_credentials' | 'none';
+  readiness?: 'researched' | 'auth_implemented' | 'inference_verified' | 'ready' | 'terms_blocked' | 'deprecated';
+  credentialFields: CredentialField[];
+  endpoints: ('chat' | 'embeddings')[];
+  tags: ('free_tier')[];
+  notices: Notice[];
+  docsUrl?: string;
   description?: string;
   suggestedModels: string[];
+  manifest?: {
+    schemaVersion?: number;
+    connectionMethods?: string[];
+    inference?: string;
+    lifecycle?: string;
+    readiness?: string;
+    [key: string]: unknown;
+  };
   quirks?: Record<string, unknown>;
-  rateLimitScope?: 'account' | 'account_model';
+  rateLimitScope?: 'account' | 'account_model' | 'model';
   supports?: {
     chat?: boolean;
     stream?: boolean;
     tools?: boolean;
     vision?: boolean;
     jsonMode?: boolean;
+    params?: Record<string, boolean>;
   };
-  dataPolicyNote?: string;
+  discovery?: { modelsEndpoint: boolean };
   modelsDiscovery?: boolean;
+  dataPolicyNote?: string;
   defaultModels?: Array<{
     modelId: string;
     displayName: string;
     contextLimit?: number;
-    capabilities: {
+    capabilities?: {
       chat: boolean | null;
       stream: boolean | null;
       tools: boolean | null;
@@ -44,9 +77,57 @@ export interface ProviderAccount {
   priority: number;
   enabled: boolean;
   status: string;
+  authType?: string;
+  maskedIdentity?: string;
+  oauthMeta?: Record<string, unknown> | null;
   lastCheckedAt: string | null;
+  lastTestAt?: string | null;
+  lastTestStatus?: string | null;
+  lastErrorCategory?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ProviderSummaryItem {
+  id: string;
+  name: string;
+  displayName: string;
+  icon?: string;
+  category: 'api_key' | 'oauth' | 'cloud' | 'compatible' | 'local';
+  authType: 'api_key' | 'oauth2_pkce' | 'oauth2_device' | 'cloud_credentials' | 'none';
+  readiness?: 'researched' | 'auth_implemented' | 'inference_verified' | 'ready' | 'terms_blocked' | 'deprecated';
+  endpoints: ('chat' | 'embeddings')[];
+  tags: ('free_tier')[];
+  notices: Notice[];
+  docsUrl?: string;
+  description?: string;
+  rateLimitScope?: string;
+  supports?: Record<string, unknown>;
+  discovery?: { modelsEndpoint: boolean };
+  connectionCount: number;
+  enabledConnectionCount: number;
+  enabled: boolean;
+  status: string;
+  lastTestAt: string | null;
+  lastTestStatus: string | null;
+  lastErrorCategory: string | null;
+  settings?: {
+    autoFetchModels: boolean;
+    autoSyncModels: boolean;
+    autoHideFailedModels: boolean;
+    noticeAck: Record<string, boolean> | null;
+  } | null;
+}
+
+export interface ProvidersSummaryResponse {
+  providers: ProviderSummaryItem[];
+  categories: Record<string, { label: string; description: string; order: number }>;
+  stats: {
+    totalPresets: number;
+    configuredPresets: number;
+    categoryCounts: Record<string, { total: number; configured: number }>;
+    tagCounts: Record<string, { total: number; configured: number }>;
+  };
 }
 
 export interface ModelCapabilities {
@@ -69,7 +150,14 @@ export interface GatewayModel {
   priceCurrency?: string | null;
   priceSource?: string | null;
   enabled: boolean;
+  visible?: boolean;
+  apiFormat?: string;
+  supportedEndpoints?: string[];
   source: string;
+  lastTestAt?: string | null;
+  lastTestStatus?: string | null;
+  lastTestLatencyMs?: number | null;
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }

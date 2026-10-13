@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   customType,
@@ -52,13 +53,24 @@ export const providerAccounts = pgTable(
     priority: integer('priority').default(0).notNull(),
     enabled: boolean('enabled').default(true).notNull(),
     status: text('status').default('active').notNull(),
+    authType: text('auth_type').default('api_key').notNull(),
+    oauthMeta: jsonb('oauth_meta').$type<Record<string, unknown> | null>(),
+    maskedIdentity: text('masked_identity'),
+    credRev: integer('cred_rev').default(0).notNull(),
+    oauthSubjectHash: text('oauth_subject_hash'),
     lastCheckedAt: timestamp('last_checked_at', { withTimezone: true }),
+    lastTestAt: timestamp('last_test_at', { withTimezone: true }),
+    lastTestStatus: text('last_test_status'),
+    lastErrorCategory: text('last_error_category'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     index('provider_accounts_provider_idx').on(table.provider),
     index('provider_accounts_enabled_idx').on(table.enabled),
+    uniqueIndex('provider_accounts_oauth_subject_idx')
+      .on(table.provider, table.oauthSubjectHash)
+      .where(sql`${table.oauthSubjectHash} IS NOT NULL`),
   ],
 );
 
@@ -85,7 +97,12 @@ export const models = pgTable(
     priceSource: text('price_source'),
     priceUpdatedAt: timestamp('price_updated_at', { withTimezone: true }),
     enabled: boolean('enabled').default(true).notNull(),
+    visible: boolean('visible').default(true).notNull(),
+    apiFormat: text('api_format').default('chat_completions').notNull(),
+    supportedEndpoints: jsonb('supported_endpoints').$type<string[]>().default(['chat']).notNull(),
     source: text('source').default('manual').notNull(),
+    lastTestAt: timestamp('last_test_at', { withTimezone: true }),
+    lastTestStatus: text('last_test_status'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -97,6 +114,56 @@ export const models = pgTable(
 
 export type Model = typeof models.$inferSelect;
 export type NewModel = typeof models.$inferInsert;
+
+// ---------------------------------------------------------------------------
+// 2b. Provider Settings (§7, §8)
+// ---------------------------------------------------------------------------
+
+export const providerSettings = pgTable('provider_settings', {
+  provider: text('provider').primaryKey(),
+  autoFetchModels: boolean('auto_fetch_models').default(false).notNull(),
+  autoSyncModels: boolean('auto_sync_models').default(false).notNull(),
+  autoHideFailedModels: boolean('auto_hide_failed_models').default(false).notNull(),
+  noticeAck: jsonb('notice_ack').$type<Record<string, boolean> | null>(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export type ProviderSetting = typeof providerSettings.$inferSelect;
+export type NewProviderSetting = typeof providerSettings.$inferInsert;
+
+// ---------------------------------------------------------------------------
+// 2c. OAuth Flows (short-lived, §6.2, §7)
+// ---------------------------------------------------------------------------
+
+export const oauthFlows = pgTable(
+  'oauth_flows',
+  {
+    id: text('id').primaryKey(),
+    flowType: text('flow_type').default('pkce').notNull(),
+    preset: text('preset').notNull(),
+    state: text('state'), // Kept nullable for backward compatibility
+    stateHash: text('state_hash'),
+    pkceVerifierEnc: text('pkce_verifier_enc'),
+    sessionId: text('session_id').notNull(),
+    accountId: text('account_id'),
+    status: text('status').default('pending').notNull(),
+    userCode: text('user_code'),
+    verificationUri: text('verification_uri'),
+    intervalS: integer('interval_s'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('oauth_flows_expires_at_idx').on(table.expiresAt),
+    index('oauth_flows_status_idx').on(table.status),
+    index('oauth_flows_state_hash_idx').on(table.stateHash),
+    index('oauth_flows_session_idx').on(table.sessionId),
+  ],
+);
+
+export type OAuthFlow = typeof oauthFlows.$inferSelect;
+export type NewOAuthFlow = typeof oauthFlows.$inferInsert;
 
 // ---------------------------------------------------------------------------
 // 3. Combos

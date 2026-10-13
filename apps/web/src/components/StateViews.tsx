@@ -48,3 +48,6 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
     </div>
   );
 }
+
+export const ErrorView = ErrorState;
+

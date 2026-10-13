@@ -105,7 +105,7 @@ export async function v1Routes(fastify: FastifyInstance) {
 
       // Add canonical provider/model pairs
       for (const [canonicalId, model] of snapshot.models) {
-        if (!model.enabled) continue;
+        if (!model.enabled || model.visible === false) continue;
         if (!isModelAllowedByKeyScope(canonicalId, keyScope)) continue;
 
         modelList.push({
@@ -201,6 +201,7 @@ export async function v1Routes(fastify: FastifyInstance) {
         }
       };
       const startTime = Date.now();
+      let usageRecorded = false;
 
       try {
         // Validate request against contract (§6.14)
@@ -362,6 +363,7 @@ export async function v1Routes(fastify: FastifyInstance) {
               }
 
               // Record usage
+              usageRecorded = true;
               const eventId = crypto.randomUUID();
               defaultUsageBuffer.push(
                 {
@@ -660,6 +662,7 @@ export async function v1Routes(fastify: FastifyInstance) {
                 activeReservationId = null;
               }
 
+              usageRecorded = true;
               defaultUsageBuffer.push({
                 id: crypto.randomUUID(),
                 ts: new Date(),
@@ -724,6 +727,7 @@ export async function v1Routes(fastify: FastifyInstance) {
               'Inference completion stream committed successfully',
             );
 
+            usageRecorded = true;
             defaultUsageBuffer.push({
               id: crypto.randomUUID(),
               ts: new Date(),
@@ -900,6 +904,7 @@ export async function v1Routes(fastify: FastifyInstance) {
           activeReservationId = null;
         }
 
+        usageRecorded = true;
         defaultUsageBuffer.push({
           id: crypto.randomUUID(),
           ts: new Date(),
@@ -945,6 +950,55 @@ export async function v1Routes(fastify: FastifyInstance) {
           message: `All provider candidates failed. Last error: ${lastErrorMessage}`,
           status: 502,
         });
+      } catch (err: unknown) {
+        if (!usageRecorded) {
+          usageRecorded = true;
+          const status = err instanceof GatewayError ? err.status : 500;
+          const errorCategory = err instanceof GatewayError ? err.code : 'unknown';
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const rawBody =
+            request.body && typeof request.body === 'object'
+              ? (request.body as Record<string, unknown>)
+              : {};
+          const requestedModel =
+            typeof rawBody['model'] === 'string' ? rawBody['model'] : 'unknown';
+          const isCombo = requestedModel.startsWith('combo/');
+
+          defaultUsageBuffer.push({
+            id: crypto.randomUUID(),
+            ts: new Date(),
+            requestId: request.id,
+            keyId: request.gatewayKey?.id ?? null,
+            requested: requestedModel,
+            selectedProvider: 'gateway',
+            selectedModel: requestedModel,
+            accountId: null,
+            status,
+            errorCategory,
+            latencyMs: Date.now() - startTime,
+            ttftMs: null,
+            tokensIn: null,
+            tokensOut: null,
+            attempts: [
+              {
+                provider: 'gateway',
+                model: requestedModel,
+                status,
+                latencyMs: Date.now() - startTime,
+                error: errMsg,
+              },
+            ],
+            fallbackCount: 0,
+            comboId: isCombo ? requestedModel : null,
+            strategy: null,
+            upstreamCalls: 0,
+            costAmount: null,
+            costCurrency: 'USD',
+            costBasis: 'unknown',
+            costCharge: null,
+          });
+        }
+        throw err;
       } finally {
         releaseSlotWrapper();
       }

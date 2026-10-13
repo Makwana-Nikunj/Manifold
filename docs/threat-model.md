@@ -83,3 +83,16 @@ The system consists of:
   - Inference hot path reads exclusively from in-memory `ConfigSnapshot`.
   - Database outages do NOT prevent warm gateways from proxying inference completions.
   - Readiness check (`/health/ready`) reports DB status for monitoring without triggering platform restart loops.
+
+### 3.8 OAuth 2.0 PKCE & RFC 8628 Threat Matrix (§7, §12)
+
+| Threat | Vulnerability Point | Gateway Mitigation & Invariant |
+|---|---|---|
+| **CSRF in Connect / Callback** | Malicious site triggers authorization return or starts flow | 128-bit cryptographically secure `state`, verified against session binding. PreHandler hook verifies `Origin` header against `PUBLIC_ORIGIN`. Single-use atomic consumption prevents reuse. |
+| **PKCE Verifier Interception** | Interception of client verifier via memory or logs | Verifiers stored in ephemeral `FlowStore` encrypted with AES-256-GCM using `flow_id` as AAD. Verifier is never saved to database and is cleared immediately upon token exchange. |
+| **Device Code Leakage** | Long-lived RFC 8628 device codes persisted or leaked | `device_code` exists **in memory only** (Rule R-58). Only non-sensitive user codes and verification URLs are visible to admin clients. Background `DevicePollerRegistry` enforces single-flight polling. |
+| **Refresh Token Leakage in Inference** | Accidental memory dump or log exposure of refresh tokens | **Token Segregation (Rule R-60):** Stored encrypted in PostgreSQL, but **NEVER** loaded into `ConfigSnapshot`. Inference hot path holds only decrypted access tokens and expiration timestamps. |
+| **Reconnect Account Hijacking** | Admin reconnects an account but logs into an unauthorized or different upstream account | **Subject Verification (Rule R-65):** Gateway extracts upstream subject, hashes with SHA-256 (`oauth_subject_hash`), and rejects reconnects that do not match existing hash (`409 oauth_account_mismatch`). |
+| **CAS Race / Stale Overwrite** | Concurrent refresh overwriting newer credentials | **Compare-And-Swap (Rule R-59):** Writes require `WHERE cred_rev = expectedRev`. Discards stale updates if a newer credential revision exists. |
+| **Terms of Service Violation** | Unauthorized proxying through harness-prohibited providers | **Terms Gating (Rule R-68):** `terms_blocked` presets fail startup validation and return `404 oauth_disabled` at runtime. |
+

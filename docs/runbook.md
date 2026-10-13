@@ -204,3 +204,39 @@ All Tier 1 ordering strategies (`weighted`, `round_robin`, `least_in_flight`, `p
   - Multi-call run endpoints (`/gateway/v1/combos/:name/run`) return HTTP 503 strategy disabled.
   - Public routes (`/v1/chat/completions`, `/v1/models`) continue functioning with 100% v1.0.0 OpenAI compatibility.
 
+---
+
+## 11. OAuth Operations & Lifecycle Management (§12, Rules R-56 to R-69)
+
+### 11.1 Re-Authentication Procedure (`needs_reauth`)
+When an OAuth provider account transitions to `needs_reauth` status (e.g., due to refresh token revocation, expiration, or 5 consecutive refresh failures):
+1. **Planner Isolation:** The router excludes the account from candidate pools automatically (no inference failure loops).
+2. **Dashboard Indicator:** The account displays an amber `Needs Re-auth` badge with a prominent **Reconnect** button on the provider detail page.
+3. **Execution:**
+   - Click **Reconnect** (or call `POST /api/admin/accounts/:id/reconnect`).
+   - Complete authorization in the browser (PKCE) or enter the user code on the provider's device portal (RFC 8628).
+   - **Subject Invariant (Rule R-65):** The reconnect exchange enforces that the returned account subject matches `oauth_subject_hash`. Attempting to log into a different account rejects with HTTP 409 `oauth_account_mismatch`.
+   - On success, credentials update in-place with `cred_rev` incremented, preserving account ID, priority, model overrides, and combo associations.
+
+### 11.2 Background Proactive Token Refresh
+- **Zero Inference I/O (Rule R-1, R-47, R-66):** The request path never refreshes tokens or touches the database.
+- **Refresh Lead Time:** Active accounts with expiring tokens are refreshed in the background `OAUTH_REFRESH_LEAD_SECONDS` (default 300s / 5m) prior to expiration.
+- **Single-Flight Concurrency:** The `OAuthRefresher` guarantees exactly one refresh attempt in-flight per account at any time.
+- **Compare-And-Swap (CAS, Rule R-59):** Token updates execute with `WHERE cred_rev = expectedRev`. If a newer credential was saved concurrently, the refresh result is safely discarded.
+- **Segregation (Rule R-60):** Stored encrypted credentials contain both access and refresh tokens, but only the decrypted `accessToken` enters in-memory `ConfigSnapshot`. Refresh tokens never enter snapshot memory.
+
+### 11.3 Refresh Token Rotation & Crash Window Note
+- **Persist-First Invariant:** Upstream rotated refresh tokens are always written to Neon PostgreSQL before updating in-memory cache.
+- **Crash Window:** If the gateway process crashes or loses power in the narrow window after the provider has rotated the refresh token but *before* the Postgres transaction commits, the old refresh token in the DB becomes invalidated upstream.
+- **Recovery:** On subsequent refresh attempts, the provider returns `invalid_grant`. The refresher catches this, logs a safe warning, sets `status = 'needs_reauth'`, and prompts the administrator to Reconnect via the dashboard.
+
+### 11.4 Feature Flag & Rollback (`ENABLE_OAUTH_PROVIDERS`)
+- **Default:** `ENABLE_OAUTH_PROVIDERS=false` (Rule R-67).
+- **Rollback:** To disable OAuth providers instantly, set `ENABLE_OAUTH_PROVIDERS=false` in Render environment variables and redeploy.
+- **Rollback Effect:**
+  - All `/api/admin/oauth/*` endpoints return HTTP 404 `oauth_disabled`.
+  - In-memory refresher loop terminates.
+  - Active accounts remain safely stored with AES-256-GCM encryption in Postgres.
+  - API key connections remain 100% operational.
+
+
