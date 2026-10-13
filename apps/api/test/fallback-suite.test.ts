@@ -17,6 +17,7 @@ describe('Phase 4: Multi-Provider Combos, Routing & Fallback Suite', () => {
   let scopedKey: ReturnType<typeof generateGatewayKey>;
 
   const OPENAI_KEY = 'mock-openai-account-key';
+  const OPENAI_KEY_2 = 'mock-openai-2-key';
   const GROQ_KEY = 'mock-groq-account-key';
 
   beforeAll(async () => {
@@ -62,6 +63,22 @@ describe('Phase 4: Multi-Provider Combos, Routing & Fallback Suite', () => {
             provider: 'groq',
             label: 'Groq Account',
             credentials: Secret.from(GROQ_KEY),
+            encKeyVersion: 'v1',
+            priority: 2,
+            enabled: true,
+            status: 'active',
+            lastCheckedAt: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ],
+        [
+          'acc_openai_2',
+          {
+            id: 'acc_openai_2',
+            provider: 'openai',
+            label: 'OpenAI Account 2',
+            credentials: Secret.from(OPENAI_KEY_2),
             encKeyVersion: 'v1',
             priority: 2,
             enabled: true,
@@ -456,5 +473,109 @@ describe('Phase 4: Multi-Provider Combos, Routing & Fallback Suite', () => {
     const body = response.json<{ error: { code: string } }>();
     expect(body.error.code).toBe('all_candidates_rate_limited');
     expect(response.headers['retry-after']).toBeDefined();
+  });
+
+  it('fails over from a 401 primary API-key account to another account of the same provider', async () => {
+    fakeUpstream.setConfig({
+      accountOverrides: {
+        [OPENAI_KEY]: { statusCode: 401 },
+        [OPENAI_KEY_2]: { statusCode: 200 },
+      },
+    });
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${defaultKey.rawKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'openai/gpt-4o',
+        messages: [{ role: 'user', content: 'Auth failover test' }],
+      },
+    });
+
+    // Primary API-key account 401s; gateway fails over to the second account (§6.7).
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['x-gateway-provider']).toBe('openai');
+    expect(response.headers['x-gateway-attempts']).toBe('2');
+
+    // The failed primary is marked auth_failed and skipped going forward.
+    expect(defaultHealthState.isAvailable('acc_openai')).toBe(false);
+    expect(defaultHealthState.isAvailable('acc_openai_2')).toBe(true);
+  });
+
+  it('skips an auth-failed account on the next request after a 401 failover', async () => {
+    fakeUpstream.setConfig({
+      accountOverrides: {
+        [OPENAI_KEY]: { statusCode: 401 },
+        [OPENAI_KEY_2]: { statusCode: 200 },
+      },
+    });
+
+    // First inject: fail over to account #2 (attempts=2)
+    const firstResponse = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${defaultKey.rawKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'openai/gpt-4o',
+        messages: [{ role: 'user', content: 'Post-failover request 1' }],
+      },
+    });
+    expect(firstResponse.statusCode).toBe(200);
+    expect(firstResponse.headers['x-gateway-attempts']).toBe('2');
+
+    // The failed primary is written to health state as auth_failed (cooldown = ∞).
+    expect(defaultHealthState.get('acc_openai').status).toBe('auth_failed');
+    expect(defaultHealthState.isAvailable('acc_openai')).toBe(false);
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${defaultKey.rawKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'openai/gpt-4o',
+        messages: [{ role: 'user', content: 'Post-failover request' }],
+      },
+    });
+
+    // Primary is still in cooldown, so it routes straight to account #2.
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['x-gateway-attempts']).toBe('1');
+  });
+
+  it('returns 502 all_candidates_failed when every account of the provider 401s', async () => {
+    fakeUpstream.setConfig({
+      accountOverrides: {
+        [OPENAI_KEY]: { statusCode: 401 },
+        [OPENAI_KEY_2]: { statusCode: 401 },
+      },
+    });
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${defaultKey.rawKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'openai/gpt-4o',
+        messages: [{ role: 'user', content: 'All accounts auth fail' }],
+      },
+    });
+
+    // All accounts exhausted with auth failures -> normalized 502 (§6.7.6).
+    expect(response.statusCode).toBe(502);
+    const body = response.json<{ error: { code: string } }>();
+    expect(body.error.code).toBe('all_candidates_failed');
   });
 });

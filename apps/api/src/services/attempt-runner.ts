@@ -5,7 +5,10 @@ import type { ClassifiedError, ProviderAdapter } from '../providers/types.js';
 import type { ValidatedChatRequest } from '../routes/v1/validation.js';
 import type { Clock } from './clock.js';
 import { systemClock } from './clock.js';
-import { defaultAccountInFlightRegistry, type AccountInFlightRegistry } from './in-flight-registry.js';
+import {
+  defaultAccountInFlightRegistry,
+  type AccountInFlightRegistry,
+} from './in-flight-registry.js';
 import type { RouteCandidate } from './planner-types.js';
 
 export const CONNECT_TIMEOUT_MS = 10_000;
@@ -199,8 +202,7 @@ export class AttemptRunner {
         cleanup();
         const latencyMs = this.clock.now() - attemptStartTime;
         const rawUsage = result.data['usage'] as
-          | { prompt_tokens?: number; completion_tokens?: number }
-          | undefined;
+          { prompt_tokens?: number; completion_tokens?: number } | undefined;
 
         const record: AttemptRecord = {
           provider: candidate.provider,
@@ -301,15 +303,24 @@ export class AttemptRunner {
       const classified = this.adapter.classifyError(err);
 
       if (
-        candidate.account.authType?.startsWith('oauth2_') &&
-        (classified.category === 'auth_failed' || classified.statusCode === 401)
+        classified.category === 'auth_failed' ||
+        classified.statusCode === 401 ||
+        classified.statusCode === 403
       ) {
+        // §6.7: a 401/403 means THIS account's credential is bad, not that the
+        // call shouldn't be retried against a DIFFERENT account. Marking it
+        // retryable lets the executor fail over to the next account of the same
+        // provider/combo (mirrors the pre-flight OAuth-expiry path above).
         classified.retryable = true;
-        void import('./oauth/index.js')
-          .then(({ getOAuthRefresher }) => {
-            getOAuthRefresher().triggerBackgroundRefresh(candidate.account.id);
-          })
-          .catch(() => {});
+
+        // Only OAuth accounts carry a refreshable token worth refreshing.
+        if (candidate.account.authType?.startsWith('oauth2_')) {
+          void import('./oauth/index.js')
+            .then(({ getOAuthRefresher }) => {
+              getOAuthRefresher().triggerBackgroundRefresh(candidate.account.id);
+            })
+            .catch(() => {});
+        }
       }
 
       const record: AttemptRecord = {
