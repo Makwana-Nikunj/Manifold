@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
@@ -5,15 +6,35 @@ import {
   OAuthCompleteBodySchema,
   OAuthStartBodySchema,
 } from '@manifold/shared';
+import { getConfig } from '../../config/index.js';
+import { encryptCredentials, parseKeyRing } from '../../crypto/encryption.js';
 import { getDb } from '../../db/client.js';
-import { accountsRepo } from '../../db/repositories.js';
+import { accountsRepo, withConfigTransaction } from '../../db/repositories.js';
+import { providerAccounts } from '../../db/schema.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { logger } from '../../observability/index.js';
+import { getPreset } from '../../providers/presets.js';
+import {
+  serializeOAuthCredentials,
+} from '../../services/credentials/oauth-strategy.js';
 import {
   getFlowStore,
   getOAuthCoordinator,
+  computeOAuthSubjectHash,
   OAuthError,
 } from '../../services/oauth/index.js';
+import {
+  parseAndValidateAgyToken,
+  parseRemoteModeBlob,
+  enrichAgyAuth,
+  agyAuthToOAuthTokens,
+  AgyAuthFileError,
+} from '../../services/oauth/drivers/antigravity-import.js';
+import {
+  antigravityDegradedProjectState,
+  antigravityPersistStatus,
+} from '../../services/oauth/drivers/antigravity-project-gate.js';
+import { getSnapshotManager } from '../../snapshot/index.js';
 
 const FlowParamsSchema = z.object({
   id: z.string().min(1),
@@ -209,6 +230,261 @@ export async function adminOAuthRoutes(fastify: FastifyInstance): Promise<void> 
         });
         return await reply.status(200).send(result);
       } catch (err: unknown) {
+        return handleOAuthError(err, reply);
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // 6. POST /api/admin/oauth/antigravity/import — AGY CLI token file import
+  // Ported from OmniRoute: src/lib/oauth/utils/agyAuthImport.ts
+  // Accepts: { tokenFileContent: object } OR { apiKeyBlob: string }
+  // ---------------------------------------------------------------------------
+
+  const AgyImportBodySchema = z
+    .object({
+      tokenFileContent: z.unknown().optional(),
+      apiKeyBlob: z.string().optional(),
+      name: z.string().optional(),
+      overwriteExisting: z.boolean().optional(),
+    })
+    .refine(
+      (data) => data.tokenFileContent !== undefined || data.apiKeyBlob !== undefined,
+      { message: 'Either tokenFileContent or apiKeyBlob must be provided' },
+    );
+
+  fastify.post(
+    '/api/admin/oauth/antigravity/import',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const sessionId = request.adminSession?.sessionId;
+      if (!sessionId) {
+        throw new GatewayError({
+          code: ErrorCode.UNAUTHORIZED,
+          message: 'Admin session required',
+          status: 401,
+        });
+      }
+
+      const config = getConfig();
+      if (!config.ENABLE_OAUTH_PROVIDERS) {
+        return reply.status(404).send({
+          error: { code: 'oauth_disabled', message: 'OAuth providers are currently disabled' },
+        });
+      }
+
+      const bodyRes = AgyImportBodySchema.safeParse(request.body);
+      if (!bodyRes.success) {
+        return reply.status(400).send({
+          error: {
+            code: 'invalid_body',
+            message: bodyRes.error.issues.map((i) => i.message).join('; '),
+          },
+        });
+      }
+
+      try {
+        // 1. Parse token
+        let parsed;
+        if (bodyRes.data.apiKeyBlob) {
+          parsed = parseRemoteModeBlob(bodyRes.data.apiKeyBlob);
+        } else {
+          parsed = parseAndValidateAgyToken(bodyRes.data.tokenFileContent);
+        }
+
+        // 2. Enrich with userinfo + projectId (bounded timeout)
+        const enriched = await enrichAgyAuth(
+          parsed,
+          AbortSignal.timeout(10_000),
+        );
+
+        // 3. Convert to OAuthTokens
+        const tokens = agyAuthToOAuthTokens(enriched);
+
+        // 4. Identify (email or fallback)
+        const email = enriched.email ?? 'agy-import@unknown';
+        const subject = email;
+        const subjectHash = computeOAuthSubjectHash('antigravity', subject);
+
+        // 5. Check for duplicate
+        const db = getDb();
+        const { eq } = await import('drizzle-orm');
+        const [existingWithSubject] = await db
+          .select()
+          .from(providerAccounts)
+          .where(eq(providerAccounts.oauthSubjectHash, subjectHash));
+
+        if (existingWithSubject && !bodyRes.data.overwriteExisting) {
+          return reply.status(409).send({
+            error: {
+              code: 'oauth_duplicate_account',
+              message:
+                'An Antigravity account with this identity is already connected. ' +
+                'Set overwriteExisting: true to replace it, or use Reconnect on the existing account.',
+              existingAccountId: existingWithSubject.id,
+            },
+          });
+        }
+
+        // 6. Determine degraded state from project gate
+        const degradedState = antigravityDegradedProjectState(
+          'antigravity',
+          tokens.providerData,
+        );
+        const statusFields = antigravityPersistStatus(degradedState);
+
+        // 7. Serialize, encrypt, persist
+        const keyring = parseKeyRing(config.ENC_KEYS);
+
+        // Mask the email
+        let maskedIdentity: string;
+        if (email.includes('@')) {
+          const parts = email.split('@');
+          const user = parts[0] ?? '';
+          const domain = parts[1] ?? '';
+          maskedIdentity =
+            user.length <= 2
+              ? `${user.slice(0, 1)}***@${domain}`
+              : `${user.slice(0, 1)}***${user.slice(-1)}@${domain}`;
+        } else {
+          maskedIdentity = 'agy-import';
+        }
+
+        const presetDef = getPreset('antigravity');
+
+        if (existingWithSubject && bodyRes.data.overwriteExisting) {
+          // Overwrite mode: update existing account
+          const serialized = serializeOAuthCredentials(tokens);
+          const encrypted = encryptCredentials(
+            serialized,
+            existingWithSubject.id,
+            config.ENC_CURRENT_VERSION,
+            keyring,
+          );
+
+          await withConfigTransaction(
+            db,
+            {
+              action: 'agy_import_overwrite',
+              actor: `admin_session:${sessionId}`,
+              targetType: 'provider_account',
+              targetId: existingWithSubject.id,
+              details: { maskedIdentity, projectId: enriched.projectId },
+            },
+            async (tx) => {
+              await tx
+                .update(providerAccounts)
+                .set({
+                  credentialsEnc: encrypted,
+                  encKeyVersion: config.ENC_CURRENT_VERSION,
+                  credRev: existingWithSubject.credRev + 1,
+                  ...statusFields,
+                  oauthMeta: {
+                    expires_at: tokens.expiresAt,
+                    scopes: tokens.scopes,
+                    last_refresh_at: new Date().toISOString(),
+                    refresh_failures: 0,
+                    connected_at: new Date().toISOString(),
+                    flow_type: 'agy_import',
+                    metadata: {
+                      email: enriched.email,
+                      projectId: enriched.projectId,
+                      tier: enriched.tier,
+                      authMethod: enriched.authMethod,
+                    },
+                  },
+                  maskedIdentity,
+                  updatedAt: new Date(),
+                })
+                .where(eq(providerAccounts.id, existingWithSubject.id));
+            },
+          );
+
+          await getSnapshotManager()?.refresh();
+
+          return reply.status(200).send({
+            status: 'connected',
+            accountId: existingWithSubject.id,
+            maskedIdentity,
+            projectId: enriched.projectId,
+            overwritten: true,
+            ...(degradedState ? { warning: degradedState.warning } : {}),
+          });
+        }
+
+        // New account
+        const newId = `acc_${crypto.randomBytes(12).toString('hex')}`;
+        const label =
+          bodyRes.data.name ??
+          `${presetDef.displayName} (${maskedIdentity})`;
+        const serialized = serializeOAuthCredentials(tokens);
+        const encrypted = encryptCredentials(
+          serialized,
+          newId,
+          config.ENC_CURRENT_VERSION,
+          keyring,
+        );
+
+        await withConfigTransaction(
+          db,
+          {
+            action: 'agy_import_connect',
+            actor: `admin_session:${sessionId}`,
+            targetType: 'provider_account',
+            targetId: newId,
+            details: { maskedIdentity, projectId: enriched.projectId },
+          },
+          async (tx) => {
+            await tx.insert(providerAccounts).values({
+              id: newId,
+              provider: 'antigravity',
+              label,
+              credentialsEnc: encrypted,
+              encKeyVersion: config.ENC_CURRENT_VERSION,
+              priority: 0,
+              enabled: true,
+              ...statusFields,
+              authType: 'oauth2_pkce',
+              oauthMeta: {
+                expires_at: tokens.expiresAt,
+                scopes: tokens.scopes,
+                last_refresh_at: new Date().toISOString(),
+                refresh_failures: 0,
+                connected_at: new Date().toISOString(),
+                flow_type: 'agy_import',
+                metadata: {
+                  email: enriched.email,
+                  projectId: enriched.projectId,
+                  tier: enriched.tier,
+                  authMethod: enriched.authMethod,
+                },
+              },
+              maskedIdentity,
+              credRev: 1,
+              oauthSubjectHash: subjectHash,
+            });
+          },
+        );
+
+        await getSnapshotManager()?.refresh();
+
+        logger.info(
+          { accountId: newId, masked: maskedIdentity, projectId: enriched.projectId },
+          'AGY CLI token imported successfully',
+        );
+
+        return reply.status(201).send({
+          status: 'connected',
+          accountId: newId,
+          maskedIdentity,
+          projectId: enriched.projectId,
+          ...(degradedState ? { warning: degradedState.warning } : {}),
+        });
+      } catch (err: unknown) {
+        if (err instanceof AgyAuthFileError) {
+          return reply.status(err.status).send({
+            error: { code: err.code, message: err.message, type: 'agy_import_error' },
+          });
+        }
         return handleOAuthError(err, reply);
       }
     },

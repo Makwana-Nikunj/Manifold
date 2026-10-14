@@ -12,6 +12,13 @@ import {
   ensureAntigravityProjectAssigned,
   persistDiscoveredAntigravityProjectId,
 } from '../services/oauth/drivers/antigravity-onboarding.js';
+import {
+  getAntigravityInferenceUrl,
+  buildAntigravityHeaders,
+  resolveAntigravityModelAlias,
+  ANTIGRAVITY_USER_AGENT,
+  ANTIGRAVITY_API_CLIENT_HEADER,
+} from '../services/oauth/drivers/antigravity-config.js';
 
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MB
 const PREAMBLE_MAX_EVENTS = 8;
@@ -148,8 +155,11 @@ export class OpenAICompatAdapter implements ProviderAdapter {
     let dispatchBody: Record<string, unknown> = outboundBody;
 
     if (servingProvider === 'antigravity') {
-      headers['User-Agent'] = 'antigravity';
-      headers['X-Goog-Api-Client'] = 'google-api-nodejs-client/8.0.0';
+      // Resolve model alias (e.g. gemini-3.7-flash → gemini-3.7-flash-tiered)
+      const resolvedModel = resolveAntigravityModelAlias(servingModel);
+
+      headers['User-Agent'] = ANTIGRAVITY_USER_AGENT;
+      headers['X-Goog-Api-Client'] = ANTIGRAVITY_API_CLIENT_HEADER;
 
       let projectId: string | null = null;
       try {
@@ -159,6 +169,8 @@ export class OpenAICompatAdapter implements ProviderAdapter {
         }
       } catch {}
 
+      // Fix #8491: discover projectId via loadCodeAssist if missing, then
+      // persist it so subsequent requests don't need re-discovery.
       if (!projectId && rawApiKey) {
         try {
           const bootstrap = await ensureAntigravityProjectAssigned(
@@ -167,6 +179,7 @@ export class OpenAICompatAdapter implements ProviderAdapter {
           );
           if (bootstrap.projectId) {
             projectId = bootstrap.projectId;
+            // Best-effort persist — never block the request
             if (ctx.accountId) {
               void persistDiscoveredAntigravityProjectId(ctx.accountId, projectId).catch(() => {});
             }
@@ -185,14 +198,12 @@ export class OpenAICompatAdapter implements ProviderAdapter {
           }))
         : [];
 
-      headers['User-Agent'] = 'antigravity/2.5.5 windows/amd64';
-      targetUrl = req.stream
-        ? 'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse'
-        : 'https://cloudcode-pa.googleapis.com/v1internal:generateContent';
+      // Use centralized URL config — daily-cloudcode-pa first for inference
+      targetUrl = getAntigravityInferenceUrl(Boolean(req.stream));
 
       dispatchBody = {
         ...(projectId ? { project: projectId } : {}),
-        model: servingModel,
+        model: resolvedModel,
         request: {
           contents: convertedContents,
           generationConfig: {
@@ -247,14 +258,33 @@ export class OpenAICompatAdapter implements ProviderAdapter {
         });
       }
 
-      if (servingProvider === 'antigravity' && parsed['response']) {
-        const responseData = parsed['response'] as Record<string, unknown>;
-        const candidates = (responseData['candidates'] as Array<Record<string, unknown>>) || [];
+      if (
+        servingProvider === 'antigravity' &&
+        (parsed['response'] || parsed['candidates'])
+      ) {
+        const responseData =
+          (parsed['response'] as Record<string, unknown> | undefined) ?? parsed;
+        const candidates =
+          (responseData['candidates'] as Array<Record<string, unknown>>) || [];
         const firstCandidate = candidates[0];
-        const contentObj = firstCandidate?.['content'] as Record<string, unknown> | undefined;
-        const parts = (contentObj?.['parts'] as Array<Record<string, unknown>>) || [];
-        const candidateText = parts.map((p) => (p['text'] as string) || '').join('');
-        const usageMetadata = responseData['usageMetadata'] as Record<string, unknown> | undefined;
+        const contentObj = firstCandidate?.['content'] as
+          | Record<string, unknown>
+          | undefined;
+        const parts =
+          (contentObj?.['parts'] as Array<Record<string, unknown>>) || [];
+        const candidateText = parts
+          .map((p) => (p['text'] as string) || '')
+          .join('');
+        const usageMetadata = responseData['usageMetadata'] as
+          | Record<string, unknown>
+          | undefined;
+        const finishReasonRaw = firstCandidate?.['finishReason'] as
+          | string
+          | undefined;
+        const finishReason =
+          finishReasonRaw?.toLowerCase() === 'stop'
+            ? 'stop'
+            : (finishReasonRaw?.toLowerCase() ?? 'stop');
 
         parsed = {
           id: `chatcmpl-${crypto.randomUUID()}`,
@@ -268,12 +298,13 @@ export class OpenAICompatAdapter implements ProviderAdapter {
                 role: 'assistant',
                 content: candidateText,
               },
-              finish_reason: firstCandidate?.['finishReason'] === 'STOP' ? 'stop' : 'stop',
+              finish_reason: finishReason,
             },
           ],
           usage: {
             prompt_tokens: (usageMetadata?.['promptTokenCount'] as number) || 1,
-            completion_tokens: (usageMetadata?.['candidatesTokenCount'] as number) || 1,
+            completion_tokens:
+              (usageMetadata?.['candidatesTokenCount'] as number) || 1,
             total_tokens: (usageMetadata?.['totalTokenCount'] as number) || 2,
           },
         };

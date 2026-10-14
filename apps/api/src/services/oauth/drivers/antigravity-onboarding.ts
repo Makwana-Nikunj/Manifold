@@ -4,6 +4,11 @@ import { getDb } from '../../../db/client.js';
 import { providerAccounts } from '../../../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { getSnapshotManager } from '../../../snapshot/index.js';
+import {
+  ANTIGRAVITY_BOOTSTRAP_BASE_URLS,
+  ANTIGRAVITY_USER_AGENT,
+  ANTIGRAVITY_API_CLIENT_HEADER,
+} from './antigravity-config.js';
 
 export interface CodeAssistResponse {
   cloudaicompanionProject?: string;
@@ -12,10 +17,7 @@ export interface CodeAssistResponse {
   allowedTiers?: Array<{ id?: string }>;
 }
 
-const CLOUDCODE_ENDPOINTS = [
-  'https://daily-cloudcode-pa.googleapis.com/v1internal',
-  'https://cloudcode-pa.googleapis.com/v1internal',
-];
+const CLOUDCODE_ENDPOINTS = ANTIGRAVITY_BOOTSTRAP_BASE_URLS;
 
 /**
  * Calls POST :loadCodeAssist
