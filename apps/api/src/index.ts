@@ -23,6 +23,7 @@ import { defaultBudgetLedger } from './services/budget-ledger.js';
 import { hydrateBudgetLedger } from './services/budget-hydration.js';
 import { setSnapshotManager, SnapshotManager } from './snapshot/index.js';
 import { initOAuthServices } from './services/oauth/index.js';
+import { keepAlive } from './scripts/keep-alive.js';
 
 async function main() {
   // Step 1: Load and validate configuration
@@ -167,9 +168,10 @@ async function main() {
     void shutdown('uncaughtException');
   });
 
-  // Step 7: Start background usage buffer and retention job
+  // Step 7: Start background usage buffer, retention job, and keep-alive
   defaultUsageBuffer.start();
   defaultUsageRetentionJob.start();
+  keepAlive();
 
   // Step 8: Start listening
   try {

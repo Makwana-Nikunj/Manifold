@@ -21,6 +21,14 @@ export async function healthRoutes(fastify: FastifyInstance) {
     return reply.status(200).send({ status: 'ok' });
   });
 
+  fastify.get('/api/v1/health', async (_request, reply) => {
+    return reply.status(200).send({ status: 'ok' });
+  });
+
+  fastify.get('/health', async (_request, reply) => {
+    return reply.status(200).send({ status: 'ok' });
+  });
+
   /**
    * Readiness — can the service handle requests?
    * Checks: snapshot loaded + recent DB success.

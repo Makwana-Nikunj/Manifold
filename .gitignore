@@ -25,6 +25,8 @@ dist/
 .idea/
 .gemini/
 .kilo/
+.agents/skills/gravitas/
+skills-lock.json
 *.swp
 *.swo
 *~

@@ -15,6 +15,7 @@
     "seed:dev": "tsx src/scripts/seed-dev.ts",
     "reencrypt": "tsx src/scripts/reencrypt.ts",
     "smoke": "tsx src/scripts/smoke.ts",
+    "keep-alive": "tsx src/scripts/keep-alive.ts",
     "provider:conformance": "vitest run test/providers/conformance.test.ts"
   },
   "dependencies": {
