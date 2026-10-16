@@ -437,4 +437,83 @@ describe('Pure Planner (§6.4, §6.7, Task 4.5)', () => {
     const plan2 = planRoute('llama-3-3-70b-instruct', baseRequest, snapshot, health);
     expect(plan2.canonicalName).toBe('openrouter/meta-llama/llama-3.3-70b-instruct');
   });
+
+  it('keeps distinct models on the same provider account in combo candidates list', () => {
+    const snapshot = createSnapshot();
+    const health = new HealthState();
+
+    // Add a second model for groq in snapshot
+    snapshot.models.set('groq/llama-3.1-8b-instant', {
+      id: 'm_groq_8b',
+      provider: 'groq',
+      modelId: 'llama-3.1-8b-instant',
+      displayName: 'Llama 3.1 8B',
+      contextLimit: 128000,
+      maxOutputTokens: null,
+      capabilities: { chat: true, stream: true, tools: true, vision: false },
+      priceInputPerMtok: null,
+      priceOutputPerMtok: null,
+      priceCurrency: 'USD',
+      priceSource: null,
+      priceUpdatedAt: null,
+      enabled: true,
+      source: 'manual',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    // Create combo with 2 groq models using the same single groq account
+    snapshot.combos.set('same-provider-combo', {
+      id: 'cb_multi_model',
+      name: 'same-provider-combo',
+      description: 'Combo with multiple models from the same provider account',
+      enabled: true,
+      strategy: 'fallback',
+      strategyConfig: null,
+      budget: null,
+      schemaVersion: 1,
+      policy: {
+        maxAttempts: 3,
+        deadlineMs: 30000,
+        ttftTimeoutMs: 5000,
+        allowFallback: true,
+        requiredCapabilities: ['chat'],
+        allowUnknownCapabilities: true,
+      },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      candidates: [
+        {
+          id: 'c_g1',
+          comboId: 'cb_multi_model',
+          group: 'main',
+          position: 0,
+          provider: 'groq',
+          modelId: 'llama-3.3-70b-versatile',
+          weight: null,
+          accountAllowlist: ['acc_g1'],
+          settings: null,
+        },
+        {
+          id: 'c_g2',
+          comboId: 'cb_multi_model',
+          group: 'main',
+          position: 1,
+          provider: 'groq',
+          modelId: 'llama-3.1-8b-instant',
+          weight: null,
+          accountAllowlist: ['acc_g1'],
+          settings: null,
+        },
+      ],
+    });
+
+    const plan = planRoute('combo/same-provider-combo', baseRequest, snapshot, health);
+    expect(plan.candidates.length).toBe(2);
+    expect(plan.candidates[0]?.modelId).toBe('llama-3.3-70b-versatile');
+    expect(plan.candidates[0]?.account.id).toBe('acc_g1');
+    expect(plan.candidates[1]?.modelId).toBe('llama-3.1-8b-instant');
+    expect(plan.candidates[1]?.account.id).toBe('acc_g1');
+  });
 });
+

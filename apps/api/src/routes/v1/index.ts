@@ -960,16 +960,24 @@ export async function v1Routes(fastify: FastifyInstance) {
             defaultHealthState.recordFailure(candidate.account.id, classified.category);
           }
 
-          // Non-retryable errors (e.g. client error) fail immediately without fallback
+          // Non-retryable errors (e.g. client error) fail immediately without fallback,
+          // unless this request is a combo with remaining fallback candidates available (§6.7)
           if (!classified.retryable) {
-            throw new GatewayError({
-              code:
-                classified.category === 'auth_failed'
-                  ? ErrorCode.ALL_CANDIDATES_FAILED
-                  : ErrorCode.INVALID_REQUEST,
-              message: classified.message,
-              status: classified.statusCode ?? 400,
-            });
+            const hasMoreCandidates =
+              routePlan.type === 'combo' &&
+              routePlan.policy.allowFallback &&
+              attemptCount < candidates.length;
+
+            if (!hasMoreCandidates) {
+              throw new GatewayError({
+                code:
+                  classified.category === 'auth_failed'
+                    ? ErrorCode.ALL_CANDIDATES_FAILED
+                    : ErrorCode.INVALID_REQUEST,
+                message: classified.message,
+                status: classified.statusCode ?? 400,
+              });
+            }
           }
 
           // In-request retry jitter (§6.7): up to 250ms, cumulative capped at 500ms

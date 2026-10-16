@@ -127,7 +127,8 @@ export function planRoute(
     const ttftTimeoutMs = combo.policy.ttftTimeoutMs;
 
     const candidates: RouteCandidate[] = [];
-    const usedAccountIds = new Set<string>();
+    const usedTargetKeys = new Set<string>();
+    const eligibleAccountIds = new Set<string>();
     let totalEligibleAccountsCount = 0;
     let rateLimitedAccountsCount = 0;
 
@@ -173,10 +174,14 @@ export function planRoute(
         .sort((a, b) => a.priority - b.priority);
 
       totalEligibleAccountsCount += providerAccounts.length;
+      for (const account of providerAccounts) {
+        eligibleAccountIds.add(account.id);
+      }
 
       for (const account of providerAccounts) {
-        // Never try an account twice for one request (§6.4)
-        if (usedAccountIds.has(account.id)) {
+        // Never try the same account and model target twice for one request (§6.4)
+        const targetKey = `${account.id}::${cand.modelId}`;
+        if (usedTargetKeys.has(targetKey)) {
           continue;
         }
 
@@ -193,7 +198,7 @@ export function planRoute(
           continue;
         }
 
-        usedAccountIds.add(account.id);
+        usedTargetKeys.add(targetKey);
         candidates.push({
           provider: cand.provider,
           modelId: cand.modelId,
@@ -215,7 +220,7 @@ export function planRoute(
           message: `All provider accounts for combo '${trimmed}' are currently in cooldown`,
           status: 429,
           retryable: true,
-          retryAfter: health.getSoonestCooldownExpirySeconds(Array.from(usedAccountIds), now),
+          retryAfter: health.getSoonestCooldownExpirySeconds(Array.from(eligibleAccountIds), now),
         });
       }
 

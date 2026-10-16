@@ -304,13 +304,15 @@ export class AttemptRunner {
 
       if (
         classified.category === 'auth_failed' ||
+        classified.category === 'quota_exhausted' ||
         classified.statusCode === 401 ||
+        classified.statusCode === 402 ||
         classified.statusCode === 403 ||
         classified.statusCode === 404
       ) {
-        // §6.7: a 401/403/404 means THIS account's credential is bad or this candidate's
-        // upstream model is unavailable on the provider, not that the call shouldn't be
-        // retried against a DIFFERENT candidate/account of the same combo.
+        // §6.7: a 401/402/403/404 or quota exhaustion means THIS account's credential or quota is bad,
+        // or this candidate's upstream model is unavailable on the provider, not that the call
+        // shouldn't be retried against a DIFFERENT candidate/account of the same combo.
         // Marking it retryable lets the executor fail over to the next candidate.
         classified.retryable = true;
 
