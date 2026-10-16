@@ -596,6 +596,15 @@ export class OpenAICompatAdapter implements ProviderAdapter {
       };
     }
 
+    if (status === 404) {
+      return {
+        category: 'client_error',
+        retryable: false,
+        message,
+        statusCode: 404,
+      };
+    }
+
     if (status && status >= 500) {
       return {
         category: 'server_error',

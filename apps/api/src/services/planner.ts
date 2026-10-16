@@ -290,6 +290,25 @@ export function planRoute(
     }
 
     if (matchingModels.length === 0) {
+      // Suffix match when vendor prefix is in catalog (e.g. "anthropic/claude-haiku-5.5" matching "claude-haiku-5.5")
+      matchingModels = Array.from(snapshot.models.values()).filter((m) => {
+        if (!m.enabled) return false;
+        const bare = m.modelId.includes('/') ? m.modelId.slice(m.modelId.lastIndexOf('/') + 1) : m.modelId;
+        return bare === trimmed;
+      });
+    }
+
+    if (matchingModels.length === 0) {
+      // Dot/hyphen version normalization (e.g. "claude-haiku-5-5" matching "claude-haiku-5.5" or "anthropic/claude-haiku-5.5")
+      const normalizedTrimmed = trimmed.replace(/\./g, '-');
+      matchingModels = Array.from(snapshot.models.values()).filter((m) => {
+        if (!m.enabled) return false;
+        const bare = m.modelId.includes('/') ? m.modelId.slice(m.modelId.lastIndexOf('/') + 1) : m.modelId;
+        return bare.replace(/\./g, '-') === normalizedTrimmed || m.modelId.replace(/\./g, '-') === normalizedTrimmed;
+      });
+    }
+
+    if (matchingModels.length === 0) {
       const comboName = snapshot.combos.has(trimmed)
         ? trimmed
         : snapshot.combos.has(trimmed.replace(/-\d{8}$/, ''))

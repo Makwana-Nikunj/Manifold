@@ -305,16 +305,20 @@ export class AttemptRunner {
       if (
         classified.category === 'auth_failed' ||
         classified.statusCode === 401 ||
-        classified.statusCode === 403
+        classified.statusCode === 403 ||
+        classified.statusCode === 404
       ) {
-        // §6.7: a 401/403 means THIS account's credential is bad, not that the
-        // call shouldn't be retried against a DIFFERENT account. Marking it
-        // retryable lets the executor fail over to the next account of the same
-        // provider/combo (mirrors the pre-flight OAuth-expiry path above).
+        // §6.7: a 401/403/404 means THIS account's credential is bad or this candidate's
+        // upstream model is unavailable on the provider, not that the call shouldn't be
+        // retried against a DIFFERENT candidate/account of the same combo.
+        // Marking it retryable lets the executor fail over to the next candidate.
         classified.retryable = true;
 
         // Only OAuth accounts carry a refreshable token worth refreshing.
-        if (candidate.account.authType?.startsWith('oauth2_')) {
+        if (
+          candidate.account.authType?.startsWith('oauth2_') &&
+          (classified.statusCode === 401 || classified.statusCode === 403)
+        ) {
           void import('./oauth/index.js')
             .then(({ getOAuthRefresher }) => {
               getOAuthRefresher().triggerBackgroundRefresh(candidate.account.id);

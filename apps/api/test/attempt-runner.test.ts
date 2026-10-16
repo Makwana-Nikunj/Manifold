@@ -52,7 +52,19 @@ function makeParams(candidate: RouteCandidate): AttemptParams {
   };
 }
 
-describe('AttemptRunner auth-failure classification', () => {
+class NotFoundAdapter implements ProviderAdapter {
+  public readonly id = 'stub-404';
+
+  public async chat(): Promise<UpstreamResult> {
+    throw Object.assign(new Error('Upstream returned HTTP 404'), { statusCode: 404 });
+  }
+
+  public classifyError(): ClassifiedError {
+    return { category: 'client_error', retryable: false, statusCode: 404, message: 'model not found' };
+  }
+}
+
+describe('AttemptRunner auth-failure and not-found classification', () => {
   it('marks a 401 on an api_key account as retryable so the executor fails over', async () => {
     const runner = new AttemptRunner(new UnauthorizedAdapter());
     const outcome = await runner.runAttempt(makeParams(makeCandidate('api_key')));
@@ -71,6 +83,18 @@ describe('AttemptRunner auth-failure classification', () => {
     expect(outcome.success).toBe(false);
     if (!outcome.success) {
       expect(outcome.classified.category).toBe('auth_failed');
+      expect(outcome.classified.retryable).toBe(true);
+    }
+  });
+
+  it('marks a 404 as retryable so the executor fails over to the next combo candidate', async () => {
+    const runner = new AttemptRunner(new NotFoundAdapter());
+    const outcome = await runner.runAttempt(makeParams(makeCandidate('api_key')));
+
+    expect(outcome.success).toBe(false);
+    if (!outcome.success) {
+      expect(outcome.classified.category).toBe('client_error');
+      expect(outcome.classified.statusCode).toBe(404);
       expect(outcome.classified.retryable).toBe(true);
     }
   });

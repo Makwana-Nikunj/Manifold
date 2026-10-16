@@ -424,4 +424,17 @@ describe('Pure Planner (§6.4, §6.7, Task 4.5)', () => {
     expect(comboPlan.candidates.length).toBe(1);
     expect(comboPlan.policy.allowFallback).toBe(false);
   });
+
+  it('resolves bare model name with vendor prefix or dot/hyphen differences', () => {
+    const snapshot = createSnapshot();
+    const health = new HealthState();
+
+    // bare suffix match: "llama-3.3-70b-instruct" matches "openrouter/meta-llama/llama-3.3-70b-instruct"
+    const plan1 = planRoute('llama-3.3-70b-instruct', baseRequest, snapshot, health);
+    expect(plan1.canonicalName).toBe('openrouter/meta-llama/llama-3.3-70b-instruct');
+
+    // dot/hyphen normalization: "llama-3-3-70b-instruct" matches "llama-3.3-70b-instruct"
+    const plan2 = planRoute('llama-3-3-70b-instruct', baseRequest, snapshot, health);
+    expect(plan2.canonicalName).toBe('openrouter/meta-llama/llama-3.3-70b-instruct');
+  });
 });
