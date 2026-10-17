@@ -438,6 +438,70 @@ describe('Pure Planner (§6.4, §6.7, Task 4.5)', () => {
     expect(plan2.canonicalName).toBe('openrouter/meta-llama/llama-3.3-70b-instruct');
   });
 
+  it('prioritizes explicit combos over fuzzy vendor suffix or dot/hyphen model normalization', () => {
+    const snapshot = createSnapshot();
+    const health = new HealthState();
+
+    // In snapshot, add a combo named "claude-haiku-5-5"
+    // Also add a discovered model "kilocode/anthropic/claude-haiku-5.5"
+    snapshot.combos.set('claude-haiku-5-5', {
+      id: 'combo-haiku',
+      name: 'claude-haiku-5-5',
+      enabled: true,
+      strategy: 'fallback',
+      policy: {
+        maxAttempts: 2,
+        deadlineMs: 30000,
+        ttftTimeoutMs: 5000,
+        allowFallback: true,
+        requiredCapabilities: [],
+        allowUnknownCapabilities: true,
+      },
+      candidates: [
+        {
+          id: 'cand-1',
+          comboId: 'combo-haiku',
+          group: 'main',
+          position: 0,
+          provider: 'groq',
+          modelId: 'llama-3.1-8b-instant',
+          weight: null,
+          accountAllowlist: null,
+          settings: null,
+        },
+      ],
+    });
+
+    snapshot.models.set('kilocode/anthropic/claude-haiku-5.5', {
+      id: 'kilocode/anthropic/claude-haiku-5.5',
+      provider: 'kilocode',
+      modelId: 'anthropic/claude-haiku-5.5',
+      displayName: 'Claude Haiku 5.5',
+      contextLimit: null,
+      maxOutputTokens: null,
+      capabilities: { chat: true, stream: true, tools: true, vision: false },
+      priceInputPerMtok: null,
+      priceOutputPerMtok: null,
+      priceCurrency: 'USD',
+      priceSource: null,
+      priceUpdatedAt: null,
+      enabled: true,
+      visible: true,
+      apiFormat: 'chat_completions',
+      supportedEndpoints: ['chat'],
+      source: 'discovered',
+      lastTestAt: null,
+      lastTestStatus: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    // When requesting "claude-haiku-5-5", it should route to the combo, NOT the fuzzy vendor model
+    const plan = planRoute('claude-haiku-5-5', baseRequest, snapshot, health);
+    expect(plan.canonicalName).toBe('combo/claude-haiku-5-5');
+    expect(plan.candidates[0]?.provider).toBe('groq');
+  });
+
   it('keeps distinct models on the same provider account in combo candidates list', () => {
     const snapshot = createSnapshot();
     const health = new HealthState();

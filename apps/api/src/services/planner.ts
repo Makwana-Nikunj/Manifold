@@ -294,6 +294,23 @@ export function planRoute(
       }
     }
 
+    // Explicit combo check takes priority over fuzzy vendor suffix or dot/hyphen normalization
+    if (matchingModels.length === 0) {
+      const comboName = snapshot.combos.has(trimmed)
+        ? trimmed
+        : snapshot.combos.has(trimmed.replace(/-\d{8}$/, ''))
+        ? trimmed.replace(/-\d{8}$/, '')
+        : snapshot.combos.has(trimmed.replace(/\./g, '-'))
+        ? trimmed.replace(/\./g, '-')
+        : snapshot.combos.has(trimmed.replace(/-/g, '.'))
+        ? trimmed.replace(/-/g, '.')
+        : null;
+
+      if (comboName) {
+        return planRoute(`combo/${comboName}`, request, snapshot, health, options);
+      }
+    }
+
     if (matchingModels.length === 0) {
       // Suffix match when vendor prefix is in catalog (e.g. "anthropic/claude-haiku-5.5" matching "claude-haiku-5.5")
       matchingModels = Array.from(snapshot.models.values()).filter((m) => {
@@ -314,16 +331,6 @@ export function planRoute(
     }
 
     if (matchingModels.length === 0) {
-      const comboName = snapshot.combos.has(trimmed)
-        ? trimmed
-        : snapshot.combos.has(trimmed.replace(/-\d{8}$/, ''))
-        ? trimmed.replace(/-\d{8}$/, '')
-        : null;
-
-      if (comboName) {
-        return planRoute(`combo/${comboName}`, request, snapshot, health, options);
-      }
-
       throw new GatewayError({
         code: ErrorCode.MODEL_NOT_FOUND,
         message: `Model '${trimmed}' not found`,
