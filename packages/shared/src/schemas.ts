@@ -620,6 +620,43 @@ export const SetComboCandidatesSchema = z.object({
 });
 export type SetComboCandidatesInput = z.infer<typeof SetComboCandidatesSchema>;
 
+export const ModelBenchmarkRatingSchema = z.object({
+  modelId: z.string(),
+  provider: z.string(),
+  displayName: z.string(),
+  arenaElo: z.number(),
+  codingScore: z.number().optional(),
+  reasoningScore: z.number().optional(),
+  isFree: z.boolean(),
+  priceInputPerMtok: z.number().nullable().optional(),
+  priceOutputPerMtok: z.number().nullable().optional(),
+  contextLength: z.number().optional(),
+  releaseDate: z.string().optional(),
+  strengths: z.array(z.string()).default([]),
+});
+export type ModelBenchmarkRating = z.infer<typeof ModelBenchmarkRatingSchema>;
+
+export const ComboRearrangeCriterionSchema = z.enum([
+  'highest_benchmark',
+  'free_first',
+  'pareto_optimal',
+  'coding_performance',
+  'reasoning_performance',
+]);
+export type ComboRearrangeCriterion = z.infer<typeof ComboRearrangeCriterionSchema>;
+
+export const ComboRearrangeInputSchema = z.object({
+  criterion: ComboRearrangeCriterionSchema.default('highest_benchmark'),
+});
+export type ComboRearrangeInput = z.infer<typeof ComboRearrangeInputSchema>;
+
+export const ComboAutoDiscoverQuerySchema = z.object({
+  freeOnly: z.coerce.boolean().optional(),
+  minElo: z.coerce.number().optional(),
+  provider: z.string().optional(),
+});
+export type ComboAutoDiscoverQuery = z.infer<typeof ComboAutoDiscoverQuerySchema>;
+
 // Gateway Keys
 export const CreateKeySchema = z.object({
   label: z.string().min(1, 'Key label is required'),

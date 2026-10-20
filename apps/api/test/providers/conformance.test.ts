@@ -20,7 +20,7 @@ describe('Provider Conformance Suite (§6.13, §9.2, Task 9.2)', () => {
   });
 
   // Test matrix of representative presets across tiers and categories
-  const testPresets: string[] = ['openai', 'groq', 'deepseek', 'openrouter', 'mistral', 'ollama'];
+  const testPresets: string[] = ['openai', 'groq', 'together', 'openrouter', 'mistral', 'ollama'];
 
   for (const presetId of testPresets) {
     describe(`Conformance: ${presetId}`, () => {

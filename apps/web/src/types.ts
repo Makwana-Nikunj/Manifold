@@ -328,3 +328,30 @@ export interface ActiveRequestsResponse {
   active: ActiveServingRequest[];
   recent: ActiveServingRequest[];
 }
+
+export interface DiscoveredModelRecommendation {
+  provider: string;
+  modelId: string;
+  displayName: string;
+  arenaElo: number;
+  codingScore?: number;
+  reasoningScore?: number;
+  isFree: boolean;
+  priceInputPerMtok: number | null;
+  priceOutputPerMtok: number | null;
+  contextLength?: number;
+  reason: string;
+  tags: string[];
+  alreadyInCombo: boolean;
+}
+
+export interface ComboDiscoveryResult {
+  comboId: string;
+  comboName: string;
+  currentCandidatesCount: number;
+  currentAvgElo: number;
+  currentFreeCount: number;
+  recommendations: DiscoveredModelRecommendation[];
+  topFreeModels: DiscoveredModelRecommendation[];
+  topBenchmarkModels: DiscoveredModelRecommendation[];
+}

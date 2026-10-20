@@ -12,7 +12,7 @@ import type {
 } from '../types.js';
 
 interface OverviewPageProps {
-  onNavigate: (tab: any) => void;
+  onNavigate: (tab: any, providerId?: string) => void;
 }
 
 export function OverviewPage({ onNavigate }: OverviewPageProps) {
@@ -71,11 +71,9 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
     return () => clearInterval(timer);
   }, [autoRefresh]);
 
-  const configuredProvidersList = useMemo(() => {
+  const configuredProviders = useMemo(() => {
     if (!providersSummary) return [];
-    return providersSummary.providers
-      .filter((p) => p.connectionCount > 0 || p.enabled)
-      .map((p) => p.id);
+    return providersSummary.providers.filter((p) => p.connectionCount > 0 || p.enabled);
   }, [providersSummary]);
 
   // Subscribe to live gateway telemetry for instant request streaming visualization
@@ -125,7 +123,25 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
       {/* Page Header */}
       <div className="page-header">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+            <div
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 8,
+                background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                boxShadow: '0 2px 10px rgba(99, 102, 241, 0.4)',
+                flexShrink: 0,
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 48 48" fill="none">
+                <path d="M14 24L20 18L26 24L20 30Z" fill="white" opacity="0.95" />
+                <path d="M22 24L28 18L34 24L28 30Z" fill="white" opacity="0.75" />
+              </svg>
+            </div>
             <h2>Gateway Overview</h2>
             <span className="badge badge-env" style={{ fontSize: '0.72rem' }}>
               PROD / DEV
@@ -176,9 +192,13 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
       <GatewayRoutingVisualizer
         activeServing={currentServingRequest}
         providerHealthMap={providerHealthMap}
-        configuredProviders={configuredProvidersList}
-        onSelectProvider={(_pId) => {
-          onNavigate('providers');
+        configuredProviders={configuredProviders}
+        onSelectProvider={(pId) => {
+          if (pId) {
+            onNavigate('providers', pId);
+          } else {
+            onNavigate('providers');
+          }
         }}
       />
 
@@ -388,7 +408,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
                   <div
                     key={p.id}
                     className="fleet-pill-item"
-                    onClick={() => onNavigate('providers')}
+                    onClick={() => onNavigate('providers', p.id)}
                     title={`${p.name} - ${p.connectionCount} account(s), last status: ${p.status}`}
                   >
                     <span

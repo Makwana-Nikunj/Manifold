@@ -3,7 +3,14 @@ import { api } from '../api.js';
 import { Modal } from '../components/Modal.js';
 import { EmptyState, ErrorState, LoadingSpinner } from '../components/StateViews.js';
 import { isModelFree } from './ProviderDetailPage.js';
-import type { Combo, GatewayModel, ProviderAccount, ProviderPreset } from '../types.js';
+import type {
+  Combo,
+  GatewayModel,
+  ProviderAccount,
+  ProviderPreset,
+  ComboDiscoveryResult,
+  DiscoveredModelRecommendation,
+} from '../types.js';
 
 const TIER1_STRATEGIES = [
   { id: 'fallback', label: 'Fallback Chain (Priority Order)' },
@@ -90,6 +97,33 @@ export function CombosPage() {
   const [explainResult, setExplainResult] = useState<any | null>(null);
   const [explainError, setExplainError] = useState<string | null>(null);
 
+  // Benchmark ratings state
+  const [benchmarkMap, setBenchmarkMap] = useState<Record<string, any>>({});
+
+  // Discovery modal state
+  const [discoveryCombo, setDiscoveryCombo] = useState<Combo | null>(null);
+  const [discoveryLoading, setDiscoveryLoading] = useState(false);
+  const [discoveryData, setDiscoveryData] = useState<ComboDiscoveryResult | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [discoveryOnlyFree, setDiscoveryOnlyFree] = useState(false);
+  const [discoveryMinElo, setDiscoveryMinElo] = useState<number | ''>('');
+  const [discoveryCategory, setDiscoveryCategory] = useState<string>('all');
+  const [discoveryProvider, setDiscoveryProvider] = useState<string>('all');
+  const [discoveryTab, setDiscoveryTab] = useState<'discover' | 'compare'>('discover');
+  const [compareList, setCompareList] = useState<DiscoveredModelRecommendation[]>([]);
+  const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
+  const [rearrangingComboId, setRearrangingComboId] = useState<string | null>(null);
+
+  const configuredProvidersList = useMemo(() => {
+    const list: string[] = [];
+    for (const a of accounts) {
+      if (a.enabled && !list.includes(a.provider.toLowerCase())) {
+        list.push(a.provider.toLowerCase());
+      }
+    }
+    return list;
+  }, [accounts]);
+
   const fetchData = async () => {
     setLoading(true);
     setError(null);
@@ -104,6 +138,19 @@ export function CombosPage() {
       setModels(modelList);
       setPresets(presetList);
       setAccounts(accountList);
+
+      // Fetch benchmark leaderboard
+      try {
+        const leaderboard = await api.getBenchmarkLeaderboard();
+        const bMap: Record<string, any> = {};
+        for (const m of leaderboard.models || []) {
+          bMap[m.modelId.toLowerCase()] = m;
+          bMap[`${m.provider}/${m.modelId}`.toLowerCase()] = m;
+        }
+        setBenchmarkMap(bMap);
+      } catch {
+        // non-fatal
+      }
 
       // Initialize reordered candidates map
       const initialMap: Record<
@@ -135,6 +182,130 @@ export function CombosPage() {
       setError(err.message || 'Failed to load combos');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const getBenchmarkRating = (provider: string, modelId: string) => {
+    const normProv = (provider || '').toLowerCase();
+    const normModel = (modelId || '').toLowerCase();
+    if (benchmarkMap[`${normProv}/${normModel}`]) {
+      return benchmarkMap[`${normProv}/${normModel}`];
+    }
+    if (benchmarkMap[normModel]) {
+      return benchmarkMap[normModel];
+    }
+    const baseModel = normModel.includes('/') ? normModel.split('/')[1] : normModel;
+    if (baseModel && benchmarkMap[baseModel]) {
+      return benchmarkMap[baseModel];
+    }
+    for (const [key, rating] of Object.entries(benchmarkMap)) {
+      if (baseModel && (key.includes(baseModel) || baseModel.includes(key))) {
+        return rating;
+      }
+    }
+    return null;
+  };
+
+  const handleOpenDiscovery = async (combo: Combo) => {
+    setDiscoveryCombo(combo);
+    setDiscoveryError(null);
+    setDiscoveryData(null);
+    setDiscoveryLoading(true);
+    setDiscoveryTab('discover');
+    setCompareList([]);
+    try {
+      const data = await api.getComboDiscovery(combo.id, {
+        onlyFree: discoveryOnlyFree,
+        minElo: discoveryMinElo !== '' ? Number(discoveryMinElo) : undefined,
+        category: discoveryCategory === 'all' ? undefined : discoveryCategory,
+        provider: discoveryProvider === 'all' ? undefined : discoveryProvider,
+      });
+      setDiscoveryData(data);
+    } catch (err: any) {
+      setDiscoveryError(err.message || 'Failed to discover models');
+    } finally {
+      setDiscoveryLoading(false);
+    }
+  };
+
+  const handleRefreshDiscovery = async () => {
+    if (!discoveryCombo) return;
+    setDiscoveryLoading(true);
+    setDiscoveryError(null);
+    try {
+      const data = await api.getComboDiscovery(discoveryCombo.id, {
+        onlyFree: discoveryOnlyFree,
+        minElo: discoveryMinElo !== '' ? Number(discoveryMinElo) : undefined,
+        category: discoveryCategory === 'all' ? undefined : discoveryCategory,
+        provider: discoveryProvider === 'all' ? undefined : discoveryProvider,
+      });
+      setDiscoveryData(data);
+    } catch (err: any) {
+      setDiscoveryError(err.message || 'Failed to discover models');
+    } finally {
+      setDiscoveryLoading(false);
+    }
+  };
+
+  const handleToggleCompare = (model: DiscoveredModelRecommendation) => {
+    setCompareList((prev) => {
+      const exists = prev.some((m) => m.provider === model.provider && m.modelId === model.modelId);
+      if (exists) {
+        return prev.filter((m) => !(m.provider === model.provider && m.modelId === model.modelId));
+      }
+      if (prev.length >= 3) {
+        return [...prev.slice(1), model];
+      }
+      return [...prev, model];
+    });
+    setDiscoveryTab('compare');
+  };
+
+  const handleAutoAddModels = async (
+    comboId: string,
+    modelsToAdd?: Array<{ provider: string; modelId: string }>,
+    autoTopFree?: boolean,
+  ) => {
+    setDiscoveryLoading(true);
+    setDiscoveryError(null);
+    try {
+      const res = await api.autoAddComboModels(comboId, {
+        models: modelsToAdd,
+        autoTopFree,
+      });
+      setActionSuccessMsg(`Added ${res.addedCount} model(s) to combo/${res.combo.name}!`);
+      setTimeout(() => setActionSuccessMsg(null), 4000);
+      await fetchData();
+      if (discoveryCombo) {
+        const updated = await api.getComboDiscovery(comboId, {
+          onlyFree: discoveryOnlyFree,
+          minElo: discoveryMinElo !== '' ? Number(discoveryMinElo) : undefined,
+          category: discoveryCategory === 'all' ? undefined : discoveryCategory,
+        });
+        setDiscoveryData(updated);
+      }
+    } catch (err: any) {
+      setDiscoveryError(err.message || 'Failed to add models');
+    } finally {
+      setDiscoveryLoading(false);
+    }
+  };
+
+  const handleRearrangeCombo = async (
+    comboId: string,
+    criterion: 'highest_benchmark' | 'free_first' | 'pareto_optimal' | 'coding_performance' | 'reasoning_performance',
+  ) => {
+    if (!criterion) return;
+    setRearrangingComboId(comboId);
+    try {
+      await api.rearrangeComboCandidates(comboId, criterion);
+      setActionSuccessMsg(`Successfully rearranged candidates by ${criterion}!`);
+      setTimeout(() => setActionSuccessMsg(null), 4000);
+      await fetchData();
+    } catch (err: any) {
+      alert(`Failed to rearrange candidates: ${err.message}`);
+    } finally {
+      setRearrangingComboId(null);
     }
   };
 
@@ -488,6 +659,27 @@ export function CombosPage() {
         </button>
       </div>
 
+      {actionSuccessMsg && (
+        <div
+          className="alert alert-success"
+          style={{
+            marginBottom: '1rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+        >
+          <span>✓ {actionSuccessMsg}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            onClick={() => setActionSuccessMsg(null)}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {combos.length === 0 ? (
         <EmptyState
           title="No virtual models defined"
@@ -528,7 +720,43 @@ export function CombosPage() {
                     {combo.description && <p className="combo-description">{combo.description}</p>}
                   </div>
 
-                  <div className="btn-group">
+                  <div className="btn-group" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <button
+                      className="btn btn-primary btn-xs"
+                      style={{
+                        background: 'linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%)',
+                        borderColor: '#6d28d9',
+                        boxShadow: '0 2px 6px rgba(124, 58, 237, 0.3)',
+                      }}
+                      onClick={() => handleOpenDiscovery(combo)}
+                      title="Scan online catalog for free tier and higher-benchmark models"
+                    >
+                      ⚡ Discover Models
+                    </button>
+
+                    <select
+                      className="combo-rearrange-select"
+                      disabled={rearrangingComboId === combo.id}
+                      defaultValue=""
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val) {
+                          void handleRearrangeCombo(combo.id, val as any);
+                          e.target.value = '';
+                        }
+                      }}
+                      title="Auto-rearrange candidates according to real-time benchmarks"
+                    >
+                      <option value="" disabled>
+                        {rearrangingComboId === combo.id ? 'Rearranging...' : '📊 Smart Rearrange...'}
+                      </option>
+                      <option value="highest_benchmark">🏆 Highest Benchmark (Arena Elo)</option>
+                      <option value="free_first">⚡ Free Models First, then Benchmark</option>
+                      <option value="pareto_optimal">⚖️ Pareto Efficiency (Elo / Cost)</option>
+                      <option value="coding_performance">💻 Top Coding (SWE-bench)</option>
+                      <option value="reasoning_performance">🧠 Top Reasoning (MMLU-Pro)</option>
+                    </select>
+
                     <button
                       className="btn btn-secondary btn-xs"
                       onClick={() => handleOpenEditModal(combo)}
@@ -596,39 +824,67 @@ export function CombosPage() {
                   <h4 className="candidates-title">
                     Configured Candidates ({combo.strategy === 'weighted' ? 'Weighted Rotation' : 'Priority Sequence'})
                   </h4>
-                  {currentCandidates.map((cand, idx) => (
-                    <div key={`${cand.provider}-${cand.modelId}-${idx}`} className="candidate-row">
-                      <span className="candidate-rank">#{idx + 1}</span>
-                      <div className="candidate-info">
-                        <strong>{cand.provider}</strong>
-                        <span className="candidate-model">{cand.modelId}</span>
-                        {cand.group && cand.group !== 'main' && (
-                          <span className="candidate-meta-tag">group: {cand.group}</span>
-                        )}
-                        {cand.weight != null && cand.weight > 1 && (
-                          <span className="candidate-meta-tag">weight: {cand.weight}</span>
-                        )}
+                  {currentCandidates.map((cand, idx) => {
+                    const rating = getBenchmarkRating(cand.provider, cand.modelId);
+                    const foundModel = models.find((m) => m.provider === cand.provider && m.modelId === cand.modelId);
+                    const isFree = rating?.isFree ?? (foundModel ? isModelFree(foundModel) : false);
+                    return (
+                      <div key={`${cand.provider}-${cand.modelId}-${idx}`} className="candidate-row">
+                        <span className="candidate-rank">#{idx + 1}</span>
+                        <div className="candidate-info">
+                          <strong>{cand.provider}</strong>
+                          <span className="candidate-model">{cand.modelId}</span>
+                          {rating?.arenaElo && (
+                            <span
+                              className={`badge-benchmark-elo ${rating.arenaElo >= 1340 ? 'elo-elite' : ''}`}
+                              title={`LMSYS Arena Elo: ${rating.arenaElo}`}
+                            >
+                              🏆 {rating.arenaElo} Elo
+                            </span>
+                          )}
+                          {isFree && (
+                            <span className="badge-free-model" title="100% Free Tier Available">
+                              ⚡ FREE
+                            </span>
+                          )}
+                          {rating?.codingScore && (
+                            <span className="candidate-meta-tag" title="SWE-bench / Coding Benchmark">
+                              💻 {rating.codingScore}%
+                            </span>
+                          )}
+                          {rating?.reasoningScore && (
+                            <span className="candidate-meta-tag" title="MMLU-Pro / Reasoning Benchmark">
+                              🧠 {rating.reasoningScore}%
+                            </span>
+                          )}
+                          {cand.group && cand.group !== 'main' && (
+                            <span className="candidate-meta-tag">group: {cand.group}</span>
+                          )}
+                          {cand.weight != null && cand.weight > 1 && (
+                            <span className="candidate-meta-tag">weight: {cand.weight}</span>
+                          )}
+                        </div>
+                        <div className="candidate-actions">
+                          <button
+                            className="btn btn-ghost btn-xs"
+                            disabled={idx === 0}
+                            onClick={() => moveCandidate(combo.id, idx, 'up')}
+                            title="Move candidate up"
+                          >
+                            ▲
+                          </button>
+                          <button
+                            className="btn btn-ghost btn-xs"
+                            disabled={idx === currentCandidates.length - 1}
+                            onClick={() => moveCandidate(combo.id, idx, 'down')}
+                            title="Move candidate down"
+                          >
+                            ▼
+                          </button>
+                        </div>
                       </div>
-                      <div className="candidate-actions">
-                        <button
-                          className="btn btn-ghost btn-xs"
-                          disabled={idx === 0}
-                          onClick={() => moveCandidate(combo.id, idx, 'up')}
-                          title="Move candidate up"
-                        >
-                          ▲
-                        </button>
-                        <button
-                          className="btn btn-ghost btn-xs"
-                          disabled={idx === currentCandidates.length - 1}
-                          onClick={() => moveCandidate(combo.id, idx, 'down')}
-                          title="Move candidate down"
-                        >
-                          ▼
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -1496,6 +1752,502 @@ export function CombosPage() {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {/* Discovery & Benchmark Model Scanner Modal */}
+      {discoveryCombo && (
+        <Modal
+          size="xl"
+          title={`Discover Free & Better Models — combo/${discoveryCombo.name}`}
+          onClose={() => {
+            setDiscoveryCombo(null);
+            setDiscoveryData(null);
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            {/* Stats Header Banner */}
+            {discoveryData && (
+              <div className="discovery-stats-banner">
+                <div className="discovery-stat-item">
+                  <span className="discovery-stat-label">Current Candidates</span>
+                  <div className="discovery-stat-val">{discoveryData.currentCandidatesCount}</div>
+                </div>
+                <div className="discovery-stat-item">
+                  <span className="discovery-stat-label">Current Avg Arena Elo</span>
+                  <div className="discovery-stat-val accent-amber">
+                    {discoveryData.currentAvgElo > 0 ? `🏆 ${discoveryData.currentAvgElo} Elo` : 'N/A'}
+                  </div>
+                </div>
+                <div className="discovery-stat-item">
+                  <span className="discovery-stat-label">100% Free Models In Combo</span>
+                  <div className="discovery-stat-val accent-green">
+                    ⚡ {discoveryData.currentFreeCount} Free
+                  </div>
+                </div>
+                <div className="discovery-stat-item">
+                  <span className="discovery-stat-label">New Recommendations</span>
+                  <div className="discovery-stat-val">
+                    {discoveryData.recommendations.filter((r) => !r.alreadyInCombo).length} Available
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Filter & Refresh Bar */}
+            <div className="discovery-filter-bar">
+              <div className="discovery-filter-group">
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    fontSize: '0.8rem',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                    fontWeight: 600,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={discoveryOnlyFree}
+                    onChange={(e) => setDiscoveryOnlyFree(e.target.checked)}
+                  />
+                  <span>⚡ 100% Free Tier Only</span>
+                </label>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>Provider:</span>
+                  <select
+                    className="form-control form-control-sm"
+                    value={discoveryProvider}
+                    onChange={(e) => setDiscoveryProvider(e.target.value)}
+                  >
+                    <option value="all">All Configured Providers</option>
+                    {configuredProvidersList.map((p) => (
+                      <option key={p} value={p}>
+                        {p.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>Min Arena Elo:</span>
+                  <input
+                    type="number"
+                    className="form-control form-control-sm"
+                    style={{ width: '90px' }}
+                    placeholder="e.g. 1250"
+                    value={discoveryMinElo}
+                    onChange={(e) => setDiscoveryMinElo(e.target.value ? Number(e.target.value) : '')}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>Category:</span>
+                  <select
+                    className="form-control form-control-sm"
+                    value={discoveryCategory}
+                    onChange={(e) => setDiscoveryCategory(e.target.value)}
+                  >
+                    <option value="all">All Disciplines</option>
+                    <option value="coding">Coding & Software</option>
+                    <option value="reasoning">Hard Reasoning / Math</option>
+                    <option value="general">General Chat Flagships</option>
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleRefreshDiscovery}
+                  disabled={discoveryLoading}
+                >
+                  {discoveryLoading ? 'Scanning...' : '🔄 Scan Catalog'}
+                </button>
+              </div>
+
+              {/* 1-Click Batch Add Actions */}
+              {discoveryData && (
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  {discoveryData.topFreeModels.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      style={{
+                        background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+                        borderColor: '#047857',
+                        fontWeight: 600,
+                      }}
+                      disabled={discoveryLoading}
+                      onClick={() => handleAutoAddModels(discoveryCombo.id, undefined, true)}
+                      title="Auto-add top 100% free models into this combo"
+                    >
+                      ⚡ 1-Click Add Top Free ({discoveryData.topFreeModels.length})
+                    </button>
+                  )}
+                  {discoveryData.topBenchmarkModels.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      style={{
+                        background: 'linear-gradient(135deg, #7c3aed 0%, #6366f1 100%)',
+                        borderColor: '#6d28d9',
+                        fontWeight: 600,
+                      }}
+                      disabled={discoveryLoading}
+                      onClick={() =>
+                        handleAutoAddModels(
+                          discoveryCombo.id,
+                          discoveryData.topBenchmarkModels.map((m) => ({
+                            provider: m.provider,
+                            modelId: m.modelId,
+                          })),
+                        )
+                      }
+                      title="Auto-add top ranked benchmark models into this combo"
+                    >
+                      🏆 1-Click Add Top Ranked ({discoveryData.topBenchmarkModels.length})
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* View Mode Tabs: Discover vs Compare */}
+            <div style={{ display: 'flex', gap: '0.5rem', borderBottom: '1px solid var(--color-border)', paddingBottom: '0.5rem' }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${discoveryTab === 'discover' ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => setDiscoveryTab('discover')}
+              >
+                🎯 Discovered Models
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${discoveryTab === 'compare' ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => setDiscoveryTab('compare')}
+              >
+                ⚖️ Side-by-Side Compare {compareList.length > 0 ? `(${compareList.length})` : ''}
+              </button>
+            </div>
+
+            {discoveryError && <div className="alert alert-error">{discoveryError}</div>}
+
+            {discoveryLoading && (
+              <div style={{ padding: '2rem 0', textAlign: 'center' }}>
+                <LoadingSpinner text="Scanning configured providers and benchmark catalog for models..." />
+              </div>
+            )}
+
+            {!discoveryLoading && discoveryData && discoveryTab === 'discover' && (
+              <>
+                {discoveryData.recommendations.length === 0 ? (
+                  <div
+                    style={{
+                      textAlign: 'center',
+                      padding: '2rem',
+                      color: 'var(--color-text-muted)',
+                      border: '1px dashed var(--color-border)',
+                      borderRadius: '8px',
+                    }}
+                  >
+                    No new models match the current filter criteria for configured providers. Try changing the provider filter or unchecking Free Only.
+                  </div>
+                ) : (
+                  <div className="discovery-recs-list">
+                    {discoveryData.recommendations.map((rec, idx) => (
+                      <div
+                        key={`${rec.provider}-${rec.modelId}-${idx}`}
+                        className={`discovery-rec-card ${rec.alreadyInCombo ? 'is-already-in' : ''}`}
+                      >
+                        <div className="discovery-rec-info">
+                          <div className="discovery-rec-header">
+                            <span className="discovery-rec-name">{rec.displayName || rec.modelId}</span>
+                            <span className="discovery-rec-provider">({rec.provider})</span>
+                            <span
+                              className={`badge-benchmark-elo ${rec.arenaElo >= 1340 ? 'elo-elite' : ''}`}
+                              title="LMSYS Chatbot Arena Elo"
+                            >
+                              🏆 {rec.arenaElo} Elo
+                            </span>
+                            {rec.isFree ? (
+                              <span className="badge-free-model" title="100% Free">
+                                ⚡ 100% FREE
+                              </span>
+                            ) : rec.priceInputPerMtok != null ? (
+                              <span className="badge-pricing-tag">
+                                ${rec.priceInputPerMtok.toFixed(2)}/Mtok in
+                              </span>
+                            ) : null}
+                            {rec.codingScore && (
+                              <span className="candidate-meta-tag" title="Coding score">
+                                💻 {rec.codingScore}% Code
+                              </span>
+                            )}
+                            {rec.reasoningScore && (
+                              <span className="candidate-meta-tag" title="Reasoning score">
+                                🧠 {rec.reasoningScore}% Reason
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="discovery-rec-reason">
+                            💡 <strong>Recommendation:</strong> {rec.reason}
+                          </div>
+
+                          {rec.tags && rec.tags.length > 0 && (
+                            <div className="discovery-rec-tags">
+                              {rec.tags.map((t, tIdx) => (
+                                <span key={tIdx} className="discovery-tag">
+                                  {t}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ whiteSpace: 'nowrap' }}
+                            onClick={() => handleToggleCompare(rec)}
+                            title="Compare side-by-side by benchmark, context, and pricing"
+                          >
+                            {compareList.some((m) => m.provider === rec.provider && m.modelId === rec.modelId) ? '✓ Comparing' : '⚖️ Compare'}
+                          </button>
+
+                          {rec.alreadyInCombo ? (
+                            <span className="badge-in-combo">✓ Already in Combo</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              style={{ whiteSpace: 'nowrap' }}
+                              onClick={() =>
+                                handleAutoAddModels(discoveryCombo.id, [
+                                  { provider: rec.provider, modelId: rec.modelId },
+                                ])
+                              }
+                            >
+                              + Add to Combo
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Side-by-Side Model Benchmark Comparison View (like openrouter.ai/compare) */}
+            {!discoveryLoading && discoveryTab === 'compare' && (
+              <div style={{ minHeight: '320px' }}>
+                {compareList.length === 0 ? (
+                  <div
+                    style={{
+                      textAlign: 'center',
+                      padding: '3rem 1rem',
+                      color: 'var(--color-text-muted)',
+                      border: '1px dashed var(--color-border)',
+                      borderRadius: '8px',
+                    }}
+                  >
+                    <div style={{ fontSize: '1.75rem', marginBottom: '0.5rem' }}>⚖️</div>
+                    <h3 style={{ fontSize: '1.1rem', color: '#f3f4f6', marginBottom: '0.35rem' }}>
+                      No Models Selected for Comparison
+                    </h3>
+                    <p style={{ fontSize: '0.85rem', maxWidth: '480px', margin: '0 auto 1.25rem auto' }}>
+                      Click <strong>"⚖️ Compare"</strong> on any model in the Discovered Models tab to compare them side-by-side by LMSYS Arena Elo, coding scores, context length, and pricing.
+                    </p>
+                    {discoveryData && discoveryData.recommendations.length >= 2 && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          setCompareList(discoveryData.recommendations.slice(0, 3));
+                        }}
+                      >
+                        ⚡ Compare Top 3 Discovered Models
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+                      <span style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>
+                        Comparing <strong>{compareList.length}</strong> models side-by-side:
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs text-danger"
+                        onClick={() => setCompareList([])}
+                      >
+                        Clear Comparison
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: `repeat(${compareList.length}, minmax(220px, 1fr))`,
+                        gap: '1rem',
+                        overflowX: 'auto',
+                        paddingBottom: '0.5rem',
+                      }}
+                    >
+                      {compareList.map((m, mIdx) => {
+                        const maxElo = Math.max(...compareList.map((x) => x.arenaElo));
+                        const isWinner = m.arenaElo === maxElo && compareList.length > 1;
+
+                        return (
+                          <div
+                            key={mIdx}
+                            style={{
+                              background: 'var(--color-surface)',
+                              border: isWinner ? '2px solid #6366f1' : '1px solid var(--color-border)',
+                              borderRadius: '8px',
+                              padding: '1.15rem',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '0.85rem',
+                              position: 'relative',
+                            }}
+                          >
+                            {isWinner && (
+                              <span
+                                style={{
+                                  position: 'absolute',
+                                  top: '-10px',
+                                  right: '12px',
+                                  background: 'linear-gradient(135deg, #7c3aed, #4f46e5)',
+                                  color: '#fff',
+                                  fontSize: '0.65rem',
+                                  fontWeight: 800,
+                                  padding: '2px 8px',
+                                  borderRadius: '9999px',
+                                  textTransform: 'uppercase',
+                                  letterSpacing: '0.05em',
+                                }}
+                              >
+                                Top Benchmark
+                              </span>
+                            )}
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                              <div>
+                                <div style={{ fontWeight: 700, fontSize: '1rem', color: '#fff' }}>
+                                  {m.displayName || m.modelId}
+                                </div>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', textTransform: 'capitalize' }}>
+                                  Provider: <strong>{m.provider}</strong>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs text-danger"
+                                onClick={() => handleToggleCompare(m)}
+                                title="Remove from comparison"
+                              >
+                                ✕
+                              </button>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.65rem' }}>
+                              <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
+                                Pricing / Token Cost
+                              </span>
+                              {m.isFree ? (
+                                <span className="badge-free-model" style={{ alignSelf: 'flex-start' }}>
+                                  ⚡ 100% FREE ($0)
+                                </span>
+                              ) : (
+                                <div style={{ fontWeight: 600, color: '#fde68a', fontSize: '0.85rem' }}>
+                                  ${m.priceInputPerMtok != null ? m.priceInputPerMtok.toFixed(2) : '?'}/Mtok in · ${m.priceOutputPerMtok != null ? m.priceOutputPerMtok.toFixed(2) : '?'}/Mtok out
+                                </div>
+                              )}
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.65rem' }}>
+                              <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
+                                LMSYS Arena Elo
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <span className={`badge-benchmark-elo ${m.arenaElo >= 1340 ? 'elo-elite' : ''}`}>
+                                  🏆 {m.arenaElo} Elo
+                                </span>
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.65rem' }}>
+                              <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
+                                Coding Score (SWE-bench)
+                              </span>
+                              <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>
+                                {m.codingScore ? `💻 ${m.codingScore}%` : 'N/A'}
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.65rem' }}>
+                              <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
+                                Reasoning (MMLU-Pro / Math)
+                              </span>
+                              <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>
+                                {m.reasoningScore ? `🧠 ${m.reasoningScore}%` : 'N/A'}
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.65rem' }}>
+                              <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
+                                Context Window
+                              </span>
+                              <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>
+                                {m.contextLength ? `${m.contextLength >= 1000000 ? (m.contextLength / 1000000).toFixed(1) + 'M' : (m.contextLength / 1000).toFixed(0) + 'k'} tokens` : 'N/A'}
+                              </div>
+                            </div>
+
+                            <div style={{ marginTop: 'auto', paddingTop: '0.75rem' }}>
+                              {m.alreadyInCombo ? (
+                                <span className="badge-in-combo" style={{ width: '100%', display: 'block', textAlign: 'center' }}>
+                                  ✓ Already in Combo
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  style={{ width: '100%' }}
+                                  onClick={() => handleAutoAddModels(discoveryCombo.id, [{ provider: m.provider, modelId: m.modelId }])}
+                                >
+                                  + Add to Combo
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="modal-actions" style={{ marginTop: '0.5rem' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDiscoveryCombo(null);
+                  setDiscoveryData(null);
+                  setCompareList([]);
+                }}
+              >
+                Done
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
     </div>

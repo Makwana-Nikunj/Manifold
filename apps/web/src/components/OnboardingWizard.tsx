@@ -146,7 +146,7 @@ export function OnboardingWizard({
               >
                 <div className="wizard-card-icon">🎁</div>
                 <h4>Free Tier Providers</h4>
-                <p>Providers offering reported free tier allowances (Groq, Gemini, Cohere, Cerebras, OpenRouter).</p>
+                <p>Providers offering reported free tier allowances (Groq, Gemini, OpenRouter).</p>
               </div>
               <div
                 className={`wizard-card ${goal === 'paygo' ? 'selected' : ''}`}
@@ -154,7 +154,7 @@ export function OnboardingWizard({
               >
                 <div className="wizard-card-icon">⚡</div>
                 <h4>Pay-As-You-Go Frontier</h4>
-                <p>Top-tier frontier intelligence APIs (OpenAI, Anthropic Claude, DeepSeek, Mistral, xAI).</p>
+                <p>Top-tier frontier intelligence APIs (OpenAI, Anthropic Claude, Mistral, xAI).</p>
               </div>
               <div
                 className={`wizard-card ${goal === 'selfhosted' ? 'selected' : ''}`}

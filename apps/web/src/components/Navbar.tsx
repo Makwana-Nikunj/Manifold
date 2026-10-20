@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from '../router.js';
 
 export type TabKey = 'overview' | 'providers' | 'combos' | 'keys' | 'usage' | 'settings';
 
@@ -10,22 +11,22 @@ interface NavbarProps {
 }
 
 export function Navbar({ activeTab, onSelectTab, onLogout, environment }: NavbarProps) {
-  const tabs: Array<{ key: TabKey; label: string }> = [
-    { key: 'overview', label: 'Overview' },
-    { key: 'providers', label: 'Providers' },
-    { key: 'combos', label: 'Combos' },
-    { key: 'keys', label: 'API Keys' },
-    { key: 'usage', label: 'Usage' },
-    { key: 'settings', label: 'Settings' },
+  const tabs: Array<{ key: TabKey; path: string; label: string }> = [
+    { key: 'overview', path: '/overview', label: 'Overview' },
+    { key: 'providers', path: '/providers', label: 'Providers' },
+    { key: 'combos', path: '/combos', label: 'Combos' },
+    { key: 'keys', path: '/keys', label: 'API Keys' },
+    { key: 'usage', path: '/usage', label: 'Usage' },
+    { key: 'settings', path: '/settings', label: 'Settings' },
   ];
 
   return (
     <header className="navbar">
       <div className="navbar-container">
-        <div
+        <Link
+          to="/overview"
           className="navbar-brand"
           onClick={() => onSelectTab('overview')}
-          style={{ cursor: 'pointer' }}
         >
           <div className="navbar-logo">
             <svg width="28" height="28" viewBox="0 0 48 48" fill="none">
@@ -46,17 +47,18 @@ export function Navbar({ activeTab, onSelectTab, onLogout, environment }: Navbar
               {environment.toUpperCase()}
             </span>
           )}
-        </div>
+        </Link>
 
         <nav className="navbar-nav">
           {tabs.map((tab) => (
-            <button
+            <Link
               key={tab.key}
+              to={tab.path}
               className={`nav-link ${activeTab === tab.key ? 'active' : ''}`}
               onClick={() => onSelectTab(tab.key)}
             >
               {tab.label}
-            </button>
+            </Link>
           ))}
         </nav>
 

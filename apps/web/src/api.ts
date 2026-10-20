@@ -13,6 +13,7 @@ import type {
   UsageSummary,
   UsageTimeseriesResponse,
   ActiveRequestsResponse,
+  ComboDiscoveryResult,
 } from './types.js';
 
 class ApiError extends Error {
@@ -454,6 +455,46 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(sampleRequest || {}),
     });
+  },
+
+  async getComboDiscovery(
+    comboId: string,
+    filter?: { onlyFree?: boolean; minElo?: number; category?: string; provider?: string },
+  ): Promise<ComboDiscoveryResult> {
+    const params = new URLSearchParams();
+    if (filter?.onlyFree !== undefined) params.set('onlyFree', String(filter.onlyFree));
+    if (filter?.minElo !== undefined) params.set('minElo', String(filter.minElo));
+    if (filter?.category) params.set('category', filter.category);
+    if (filter?.provider) params.set('provider', filter.provider);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request(`/api/admin/combos/${comboId}/discover-models${qs}`);
+  },
+
+  async autoAddComboModels(
+    comboId: string,
+    payload?: {
+      models?: Array<{ provider: string; modelId: string; group?: string; weight?: number }>;
+      autoTopFree?: boolean;
+    },
+  ): Promise<{ combo: Combo; addedCount: number; addedModels?: Array<{ provider: string; modelId: string }> }> {
+    return request(`/api/admin/combos/${comboId}/auto-add`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  async rearrangeComboCandidates(
+    comboId: string,
+    criterion: 'highest_benchmark' | 'free_first' | 'pareto_optimal' | 'coding_performance' | 'reasoning_performance',
+  ): Promise<{ combo: Combo; criterion: string; candidates: any[] }> {
+    return request(`/api/admin/combos/${comboId}/rearrange`, {
+      method: 'POST',
+      body: JSON.stringify({ criterion }),
+    });
+  },
+
+  async getBenchmarkLeaderboard(): Promise<{ models: any[] }> {
+    return request('/api/admin/benchmarks/leaderboard');
   },
 
   // Keys

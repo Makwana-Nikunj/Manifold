@@ -12,12 +12,12 @@ import { ProviderDetailPage } from './pages/ProviderDetailPage.js';
 import { ProvidersPage } from './pages/ProvidersPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { UsagePage } from './pages/UsagePage.js';
+import { RouterProvider, useRouter } from './router.js';
 import type { HealthStatus, ProviderSummaryItem } from './types.js';
 
-export function App() {
+function DashboardApp() {
+  const { pathname, tab, providerId, isOAuthCallback, isLogin, navigate } = useRouter();
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
-  const [activeTab, setActiveTab] = useState<TabKey>('overview');
-  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [summaryProviders, setSummaryProviders] = useState<ProviderSummaryItem[]>([]);
   const [healthReady, setHealthReady] = useState<HealthStatus | null>(null);
@@ -92,6 +92,21 @@ export function App() {
     };
   }, [isAuthenticated, checkHealth, fetchEnvironment, fetchSummaryProviders]);
 
+  // Synchronize document.title with active tab / provider
+  useEffect(() => {
+    const titles: Record<TabKey, string> = {
+      overview: 'Manifold Gateway · Overview',
+      providers: providerId
+        ? `Manifold Gateway · ${providerId.charAt(0).toUpperCase() + providerId.slice(1)}`
+        : 'Manifold Gateway · Providers',
+      combos: 'Manifold Gateway · Combos',
+      keys: 'Manifold Gateway · API Keys',
+      usage: 'Manifold Gateway · Usage',
+      settings: 'Manifold Gateway · Settings',
+    };
+    document.title = titles[tab] || 'Manifold Gateway';
+  }, [tab, providerId]);
+
   const handleLogout = async () => {
     try {
       await api.logout();
@@ -99,17 +114,20 @@ export function App() {
       // Ignore logout errors
     } finally {
       setIsAuthenticated(false);
+      navigate('/login');
     }
   };
 
-  const handleSelectTab = (tab: TabKey) => {
-    setActiveTab(tab);
-    setSelectedProviderId(null);
+  const handleSelectTab = (targetTab: TabKey, targetProviderId?: string) => {
+    if (targetTab === 'providers' && targetProviderId) {
+      navigate(`/providers/${targetProviderId}`);
+    } else {
+      navigate(`/${targetTab}`);
+    }
   };
 
-  const handleSelectProvider = (providerId: string) => {
-    setActiveTab('providers');
-    setSelectedProviderId(providerId);
+  const handleSelectProvider = (targetProviderId: string) => {
+    navigate(`/providers/${targetProviderId}`);
   };
 
   // 1. Initial auth check loading state
@@ -122,40 +140,42 @@ export function App() {
   }
 
   // Check if we are handling an OAuth callback redirect (§5.3, Phase 18)
-  const isOAuthCallback =
-    window.location.pathname.includes('/oauth/callback') ||
-    (window.location.search.includes('code=') && window.location.search.includes('state='));
-
   if (isOAuthCallback) {
     return (
       <OAuthCallbackPage
         onSuccess={() => {
           setIsAuthenticated(true);
-          setActiveTab('providers');
+          navigate('/providers');
           void checkAuth();
         }}
         onCancel={() => {
-          setActiveTab('providers');
+          navigate('/providers');
           void checkAuth();
         }}
       />
     );
   }
 
-  // 2. Unauthenticated: render Login Page
-  if (!isAuthenticated) {
+  // 2. Unauthenticated or Login route: render Login Page
+  if (!isAuthenticated || isLogin) {
     return (
       <div className="app-login-screen">
-        <LoginPage onLoginSuccess={() => setIsAuthenticated(true)} />
+        <LoginPage
+          onLoginSuccess={() => {
+            setIsAuthenticated(true);
+            const redirectPath = pathname === '/login' ? '/overview' : pathname;
+            navigate(redirectPath);
+          }}
+        />
       </div>
     );
   }
 
-  // 3. Authenticated: render full Dashboard
+  // 3. Authenticated: render full Dashboard with proper router path
   return (
     <div className="dashboard-layout">
       <Navbar
-        activeTab={activeTab}
+        activeTab={tab}
         onSelectTab={handleSelectTab}
         onLogout={handleLogout}
         environment={environment}
@@ -164,12 +184,12 @@ export function App() {
       <StaleBanner configStale={healthReady?.config_stale} isReady={healthReady?.status === 'ok'} />
 
       <main className="main-content">
-        {activeTab === 'overview' && <OverviewPage onNavigate={handleSelectTab} />}
-        {activeTab === 'providers' && (
-          selectedProviderId ? (
+        {tab === 'overview' && <OverviewPage onNavigate={handleSelectTab} />}
+        {tab === 'providers' && (
+          providerId ? (
             <ProviderDetailPage
-              presetId={selectedProviderId}
-              onBack={() => setSelectedProviderId(null)}
+              presetId={providerId}
+              onBack={() => navigate('/providers')}
             />
           ) : (
             <ProvidersPage
@@ -179,10 +199,10 @@ export function App() {
             />
           )
         )}
-        {activeTab === 'combos' && <CombosPage />}
-        {activeTab === 'keys' && <KeysPage />}
-        {activeTab === 'usage' && <UsagePage />}
-        {activeTab === 'settings' && <SettingsPage />}
+        {tab === 'combos' && <CombosPage />}
+        {tab === 'keys' && <KeysPage />}
+        {tab === 'usage' && <UsagePage />}
+        {tab === 'settings' && <SettingsPage />}
       </main>
 
       <CommandPalette
@@ -193,6 +213,14 @@ export function App() {
         onSelectTab={handleSelectTab}
       />
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <RouterProvider>
+      <DashboardApp />
+    </RouterProvider>
   );
 }
 

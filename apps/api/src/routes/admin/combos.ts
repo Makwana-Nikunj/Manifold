@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
+  ComboAutoDiscoverQuerySchema,
+  ComboRearrangeInputSchema,
   CreateComboSchema,
   ErrorCode,
   SetComboCandidatesSchema,
@@ -13,6 +15,11 @@ import { validateComboConfig } from '../../services/combo-validator.js';
 import { estimateInputTokens } from '../../services/context-estimate.js';
 import { defaultHealthState, resolveModelRoute } from '../../services/router.js';
 import { getSnapshotManager } from '../../snapshot/index.js';
+import {
+  discoverModelsForCombo,
+  reorderCandidatesByCriterion,
+} from '../../services/benchmarks/discovery.js';
+import { MODEL_BENCHMARK_RATINGS } from '../../services/benchmarks/ratings.js';
 import type { ValidatedChatRequest } from '../v1/validation.js';
 
 export async function adminComboRoutes(fastify: FastifyInstance) {
@@ -419,6 +426,229 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       });
     },
   );
+
+  // 7. GET /api/admin/combos/:id/discover-models (Online search for better & free models)
+  fastify.get<{ Params: { id: string } }>(
+    '/api/admin/combos/:id/discover-models',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const { id } = request.params;
+      const db = getDb();
+      const combo = await combosRepo.getById(db, id);
+      if (!combo) {
+        throw new GatewayError({
+          code: ErrorCode.NOT_FOUND,
+          message: `Combo "${id}" not found`,
+          status: 404,
+        });
+      }
+
+      const parseQuery = ComboAutoDiscoverQuerySchema.safeParse(request.query);
+      const filter = parseQuery.success ? parseQuery.data : undefined;
+
+      const snapshot = getSnapshotManager()?.getSnapshot();
+      const configuredProviders = Array.from(snapshot?.accounts.values() ?? [])
+        .filter((a) => a.enabled)
+        .map((a) => a.provider.toLowerCase());
+
+      const registeredModels = Array.from(snapshot?.models.values() ?? []).map((m) => ({
+        provider: m.provider,
+        modelId: m.modelId,
+        displayName: m.displayName,
+        priceInputPerMtok: m.priceInputPerMtok,
+        priceOutputPerMtok: m.priceOutputPerMtok,
+        contextLimit: m.contextLimit,
+      }));
+
+      const discoveryResult = await discoverModelsForCombo(
+        {
+          id: combo.id,
+          name: combo.name,
+          candidates: combo.candidates.map((c) => ({
+            provider: c.provider,
+            modelId: c.modelId,
+            group: c.group,
+            weight: c.weight,
+            accountAllowlist: c.accountAllowlist,
+          })),
+        },
+        {
+          filter,
+          configuredProviders,
+          registeredModels,
+        },
+      );
+
+      return await reply.status(200).send(discoveryResult);
+    },
+  );
+
+  // 8. POST /api/admin/combos/:id/auto-add (Inject recommended discovered models into combo)
+  fastify.post<{ Params: { id: string } }>(
+    '/api/admin/combos/:id/auto-add',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const { id } = request.params;
+      const db = getDb();
+      const combo = await combosRepo.getById(db, id);
+      if (!combo) {
+        throw new GatewayError({
+          code: ErrorCode.NOT_FOUND,
+          message: `Combo "${id}" not found`,
+          status: 404,
+        });
+      }
+
+      const body = (request.body || {}) as {
+        models?: Array<{ provider: string; modelId: string; group?: string; weight?: number }>;
+        autoTopFree?: boolean;
+      };
+
+      let newCandidatesToAdd: Array<{ provider: string; modelId: string; group: string; weight: number }> = [];
+
+      if (body.models && Array.isArray(body.models) && body.models.length > 0) {
+        newCandidatesToAdd = body.models.map((m) => ({
+          provider: m.provider,
+          modelId: m.modelId,
+          group: m.group || 'main',
+          weight: m.weight ?? 1,
+        }));
+      } else {
+        // Auto-discover top free models across configured providers
+        const snapshot = getSnapshotManager()?.getSnapshot();
+        const configuredProviders = Array.from(snapshot?.accounts.values() ?? [])
+          .filter((a) => a.enabled)
+          .map((a) => a.provider.toLowerCase());
+
+        const registeredModels = Array.from(snapshot?.models.values() ?? []).map((m) => ({
+          provider: m.provider,
+          modelId: m.modelId,
+          displayName: m.displayName,
+          priceInputPerMtok: m.priceInputPerMtok,
+          priceOutputPerMtok: m.priceOutputPerMtok,
+          contextLimit: m.contextLimit,
+        }));
+
+        const discovery = await discoverModelsForCombo(
+          {
+            id: combo.id,
+            name: combo.name,
+            candidates: combo.candidates.map((c) => ({
+              provider: c.provider,
+              modelId: c.modelId,
+              group: c.group,
+              weight: c.weight,
+            })),
+          },
+          {
+            configuredProviders,
+            registeredModels,
+          },
+        );
+        newCandidatesToAdd = discovery.topFreeModels.map((m) => ({
+          provider: m.provider,
+          modelId: m.modelId,
+          group: 'main',
+          weight: 1,
+        }));
+      }
+
+      if (newCandidatesToAdd.length === 0) {
+        return await reply.status(200).send({
+          combo,
+          addedCount: 0,
+          message: 'No new models to add',
+        });
+      }
+
+      // Merge avoiding duplicates
+      const existingKeys = new Set(combo.candidates.map((c) => `${c.provider}/${c.modelId}`.toLowerCase()));
+      const filteredNew = newCandidatesToAdd.filter(
+        (m) => !existingKeys.has(`${m.provider}/${m.modelId}`.toLowerCase()),
+      );
+
+      const mergedCandidates = [
+        ...filteredNew,
+        ...combo.candidates.map((c) => ({
+          provider: c.provider,
+          modelId: c.modelId,
+          group: c.group,
+          weight: c.weight,
+          accountAllowlist: c.accountAllowlist,
+        })),
+      ];
+
+      await combosRepo.setCandidates(db, id, mergedCandidates, {
+        action: 'auto_add_combo_candidates',
+        actor: 'admin',
+        targetType: 'combo',
+        targetId: id,
+        details: { addedCount: filteredNew.length },
+      });
+
+      await getSnapshotManager()?.refresh();
+      const updated = await combosRepo.getById(db, id);
+
+      return await reply.status(200).send({
+        combo: updated,
+        addedCount: filteredNew.length,
+        addedModels: filteredNew,
+      });
+    },
+  );
+
+  // 9. POST /api/admin/combos/:id/rearrange (Rearrange combo candidates by benchmark)
+  fastify.post<{ Params: { id: string } }>(
+    '/api/admin/combos/:id/rearrange',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const { id } = request.params;
+      const parseResult = ComboRearrangeInputSchema.safeParse(request.body);
+      const criterion = parseResult.success ? parseResult.data.criterion : 'highest_benchmark';
+
+      const db = getDb();
+      const combo = await combosRepo.getById(db, id);
+      if (!combo) {
+        throw new GatewayError({
+          code: ErrorCode.NOT_FOUND,
+          message: `Combo "${id}" not found`,
+          status: 404,
+        });
+      }
+
+      const reordered = reorderCandidatesByCriterion(
+        combo.candidates.map((c) => ({
+          provider: c.provider,
+          modelId: c.modelId,
+          group: c.group,
+          weight: c.weight,
+          accountAllowlist: c.accountAllowlist,
+        })),
+        criterion,
+      );
+
+      await combosRepo.setCandidates(db, id, reordered, {
+        action: 'rearrange_combo_candidates',
+        actor: 'admin',
+        targetType: 'combo',
+        targetId: id,
+        details: { criterion },
+      });
+
+      await getSnapshotManager()?.refresh();
+      const updated = await combosRepo.getById(db, id);
+
+      return await reply.status(200).send({
+        combo: updated,
+        criterion,
+        candidates: reordered,
+      });
+    },
+  );
+
+  // 10. GET /api/admin/benchmarks/leaderboard (Full model benchmark catalog)
+  fastify.get('/api/admin/benchmarks/leaderboard', async (_request: FastifyRequest, reply: FastifyReply) => {
+    return await reply.status(200).send({
+      models: MODEL_BENCHMARK_RATINGS,
+    });
+  });
 
   await Promise.resolve();
 }
