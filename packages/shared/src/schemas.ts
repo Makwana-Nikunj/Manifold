@@ -652,6 +652,14 @@ export const UsageSummaryQuerySchema = z.object({
 });
 export type UsageSummaryQueryInput = z.infer<typeof UsageSummaryQuerySchema>;
 
+export const UsageTimeseriesQuerySchema = z.object({
+  granularity: z.enum(['day', 'week', 'month']).default('day'),
+  comboId: z.string().optional(),
+  strategy: z.string().optional(),
+  provider: z.string().optional(),
+});
+export type UsageTimeseriesQueryInput = z.infer<typeof UsageTimeseriesQuerySchema>;
+
 // ---------------------------------------------------------------------------
 // OAuth Flow schemas (§6.3, Phase 16)
 // ---------------------------------------------------------------------------

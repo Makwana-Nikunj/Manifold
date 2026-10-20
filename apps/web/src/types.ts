@@ -278,6 +278,29 @@ export interface UsageSummary {
   unknownCostCalls: number;
 }
 
+export interface UsageTimeseriesModelStats {
+  model: string;
+  provider: string;
+  requests: number;
+  tokens: number;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+export interface UsageTimeseriesBucket {
+  period: string;
+  totalRequests: number;
+  totalTokens: number;
+  tokensIn: number;
+  tokensOut: number;
+  models: UsageTimeseriesModelStats[];
+}
+
+export interface UsageTimeseriesResponse {
+  granularity: 'day' | 'week' | 'month';
+  buckets: UsageTimeseriesBucket[];
+}
+
 export interface SystemSettings {
   config_version: number;
   environment: string;
@@ -287,4 +310,21 @@ export interface SystemSettings {
     stale: boolean;
     staleSince: string | null;
   };
+}
+
+export interface ActiveServingRequest {
+  id: string;
+  provider: string;
+  model: string;
+  startedAt: number;
+  tokensIn?: number | null;
+  tokensOut?: number | null;
+  ttftMs?: number | null;
+  status: 'serving' | 'streaming' | 'completed' | 'error';
+  updatedAt: number;
+}
+
+export interface ActiveRequestsResponse {
+  active: ActiveServingRequest[];
+  recent: ActiveServingRequest[];
 }

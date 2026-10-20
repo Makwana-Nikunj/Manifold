@@ -11,6 +11,8 @@ import type {
   UsageEvent,
   UsageStep,
   UsageSummary,
+  UsageTimeseriesResponse,
+  ActiveRequestsResponse,
 } from './types.js';
 
 class ApiError extends Error {
@@ -516,6 +518,21 @@ export const api = {
     return request(`/api/admin/usage/summary${qs}`);
   },
 
+  async getUsageTimeseries(params?: {
+    granularity?: 'day' | 'week' | 'month';
+    comboId?: string;
+    strategy?: string;
+    provider?: string;
+  }): Promise<UsageTimeseriesResponse> {
+    const q = new URLSearchParams();
+    if (params?.granularity) q.set('granularity', params.granularity);
+    if (params?.comboId) q.set('comboId', params.comboId);
+    if (params?.strategy) q.set('strategy', params.strategy);
+    if (params?.provider) q.set('provider', params.provider);
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    return request(`/api/admin/usage/timeseries${qs}`);
+  },
+
   async getUsageSteps(eventId: string): Promise<{ steps: UsageStep[] }> {
     return request(`/api/admin/usage/${eventId}/steps`);
   },
@@ -580,5 +597,68 @@ export const api = {
     intervalS?: number;
   }> {
     return request(`/api/admin/accounts/${id}/reconnect`, { method: 'POST' });
+  },
+
+  async getActiveRequests(): Promise<ActiveRequestsResponse> {
+    try {
+      return await request<ActiveRequestsResponse>('/api/admin/active-requests');
+    } catch {
+      return { active: [], recent: [] };
+    }
+  },
+
+  subscribeActiveRequests(onUpdate: (data: ActiveRequestsResponse) => void): () => void {
+    let closed = false;
+    let pollTimer: any = null;
+    let es: EventSource | null = null;
+
+    const startPolling = () => {
+      if (closed || pollTimer) return;
+      pollTimer = setInterval(async () => {
+        try {
+          const res = await api.getActiveRequests();
+          if (!closed) onUpdate(res);
+        } catch {
+          // ignore transient poll errors
+        }
+      }, 1200);
+    };
+
+    try {
+      es = new EventSource('/api/admin/events/stream', { withCredentials: true });
+      es.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed && Array.isArray(parsed.active)) {
+            onUpdate(parsed);
+          }
+        } catch {
+          // ignore json parse error on heartbeat
+        }
+      };
+      es.onerror = () => {
+        if (!closed) {
+          if (es) {
+            es.close();
+            es = null;
+          }
+          startPolling();
+        }
+      };
+    } catch {
+      startPolling();
+    }
+
+    return () => {
+      closed = true;
+      if (es) {
+        es.close();
+        es = null;
+      }
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
   },
 };

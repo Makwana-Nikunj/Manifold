@@ -19,6 +19,7 @@ import {
   resolveModelRoute,
 } from '../../services/router.js';
 import { defaultUsageBuffer } from '../../services/usage-buffer.js';
+import { activeRequestTracker } from '../../services/active-requests.js';
 import { defaultOrchestratorRegistry, isOrchestratorStrategy } from '../../services/orchestrator/registry.js';
 import { getSnapshotManager } from '../../snapshot/index.js';
 import { validateChatCompletionRequest, type ValidatedChatRequest } from './validation.js';
@@ -669,6 +670,14 @@ export async function v1Routes(fastify: FastifyInstance) {
               const servingProvider = outcome.servingProvider;
               const servingModel = outcome.servingModel;
 
+              activeRequestTracker.startRequest({
+                id: request.id,
+                provider: servingProvider,
+                model: servingModel,
+                tokensIn: outcome.tokensIn,
+                ttftMs: outcome.latencyMs,
+              });
+
               // Set standard gateway headers (§6.14)
               reply.header('x-request-id', request.id);
               reply.header('x-gateway-provider', servingProvider);
@@ -746,6 +755,8 @@ export async function v1Routes(fastify: FastifyInstance) {
                 costCharge: finalCost !== null ? finalCost.toString() : null,
               });
 
+              activeRequestTracker.finishRequest(request.id, 'completed', { tokensOut: outcome.tokensOut });
+
               if (isAnthropic) {
                 reply.header('anthropic-version', '2023-06-01');
                 const anthropicPayload = translateOpenAIToAnthropicResponse(
@@ -793,31 +804,18 @@ export async function v1Routes(fastify: FastifyInstance) {
               'Inference completion stream committed successfully',
             );
 
-            usageRecorded = true;
-            defaultUsageBuffer.push({
-              id: crypto.randomUUID(),
-              ts: new Date(),
-              requestId: request.id,
-              keyId: request.gatewayKey?.id ?? null,
-              requested: validatedReq.model,
-              selectedProvider: servingProvider,
-              selectedModel: servingModel,
-              accountId: candidate.account.id,
-              status: 200,
-              errorCategory: null,
-              latencyMs: Date.now() - startTime,
+            let streamedChars = 0;
+            let parsedTokensIn: number | null = null;
+            let parsedTokensOut: number | null = null;
+            const estimatedPromptTokens = Math.max(1, estimateInputTokens(validatedReq));
+
+            // Register active streaming request for live telemetry visualizer
+            activeRequestTracker.startRequest({
+              id: request.id,
+              provider: servingProvider,
+              model: servingModel,
+              tokensIn: estimatedPromptTokens,
               ttftMs,
-              tokensIn: null,
-              tokensOut: null,
-              attempts,
-              fallbackCount: attemptCount - 1,
-              comboId: routePlan.type === 'combo' ? routePlan.canonicalName : null,
-              strategy: routePlan.strategy ?? null,
-              upstreamCalls: attempts.length,
-              costAmount: streamCost,
-              costCurrency: 'USD',
-              costBasis: streamBasis,
-              costCharge: streamCost !== null ? streamCost.toString() : null,
             });
 
             // Commit SSE response headers on raw Node response and Fastify reply
@@ -869,6 +867,19 @@ export async function v1Routes(fastify: FastifyInstance) {
                 typeof rawChunk === 'string'
                   ? rawChunk
                   : Buffer.from(rawChunk).toString('utf-8');
+              streamedChars += chunkStr.length;
+              const usageMatch = chunkStr.match(
+                /"usage"\s*:\s*\{[^}]*"prompt_tokens"\s*:\s*(\d+)[^}]*"completion_tokens"\s*:\s*(\d+)/,
+              );
+              if (usageMatch) {
+                parsedTokensIn = Number(usageMatch[1]);
+                parsedTokensOut = Number(usageMatch[2]);
+              }
+              const currentTokensOut = parsedTokensOut ?? Math.max(1, Math.ceil(streamedChars / 4));
+              activeRequestTracker.updateRequest(request.id, {
+                tokensOut: currentTokensOut,
+                ttftMs,
+              });
               if (anthropicTransformer) {
                 const evts = anthropicTransformer.transform(chunkStr);
                 for (const e of evts) reply.raw.write(e);
@@ -902,6 +913,7 @@ export async function v1Routes(fastify: FastifyInstance) {
                 writeStreamChunk(nextItem.value);
               }
             } catch (streamErr) {
+              activeRequestTracker.finishRequest(request.id, 'error');
               // After commit, stream error is emitted as SSE error event followed by [DONE] (§6.6)
               if (!reply.raw.writableEnded) {
                 if (isAnthropic) {
@@ -936,6 +948,43 @@ export async function v1Routes(fastify: FastifyInstance) {
               }
               if (!reply.raw.writableEnded) {
                 reply.raw.end();
+              }
+
+              if (!usageRecorded) {
+                usageRecorded = true;
+                const finalTokensIn = parsedTokensIn ?? estimatedPromptTokens;
+                const finalTokensOut = parsedTokensOut ?? Math.max(1, Math.ceil(streamedChars / 4));
+                const servingModelRecord = snapshot.models.get(`${servingProvider}/${servingModel}`);
+                const calculated = calculateActualCost(servingModelRecord, finalTokensIn, finalTokensOut);
+                const finalStreamCost = streamCost ?? calculated.amount;
+                const finalBasis = streamCost !== null ? streamBasis : calculated.basis;
+
+                defaultUsageBuffer.push({
+                  id: crypto.randomUUID(),
+                  ts: new Date(),
+                  requestId: request.id,
+                  keyId: request.gatewayKey?.id ?? null,
+                  requested: validatedReq.model,
+                  selectedProvider: servingProvider,
+                  selectedModel: servingModel,
+                  accountId: candidate.account.id,
+                  status: 200,
+                  errorCategory: null,
+                  latencyMs: Date.now() - startTime,
+                  ttftMs,
+                  tokensIn: finalTokensIn,
+                  tokensOut: finalTokensOut,
+                  attempts,
+                  fallbackCount: attemptCount - 1,
+                  comboId: routePlan.type === 'combo' ? routePlan.canonicalName : null,
+                  strategy: routePlan.strategy ?? null,
+                  upstreamCalls: attempts.length,
+                  costAmount: finalStreamCost,
+                  costCurrency: 'USD',
+                  costBasis: finalBasis,
+                  costCharge: finalStreamCost !== null ? finalStreamCost.toString() : null,
+                });
+                activeRequestTracker.finishRequest(request.id, 'completed', { tokensOut: finalTokensOut });
               }
             }
 
@@ -1030,8 +1079,8 @@ export async function v1Routes(fastify: FastifyInstance) {
           errorCategory: lastErrorCategory,
           latencyMs: Date.now() - startTime,
           ttftMs: null,
-          tokensIn: null,
-          tokensOut: null,
+          tokensIn: Math.max(1, estimateInputTokens(validatedReq)),
+          tokensOut: 0,
           attempts,
           fallbackCount: attemptCount > 0 ? attemptCount - 1 : 0,
           comboId: routePlan.type === 'combo' ? routePlan.canonicalName : null,
@@ -1089,8 +1138,8 @@ export async function v1Routes(fastify: FastifyInstance) {
             errorCategory,
             latencyMs: Date.now() - startTime,
             ttftMs: null,
-            tokensIn: null,
-            tokensOut: null,
+            tokensIn: Math.max(1, estimateInputTokens(rawBody)),
+            tokensOut: 0,
             attempts: [
               {
                 provider: 'gateway',

@@ -773,6 +773,36 @@ export interface UsageSummary {
   unknownCostCalls: number;
 }
 
+export interface UsageTimeseriesModelStats {
+  model: string;
+  provider: string;
+  requests: number;
+  tokens: number;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+export interface UsageTimeseriesBucket {
+  period: string;
+  totalRequests: number;
+  totalTokens: number;
+  tokensIn: number;
+  tokensOut: number;
+  models: UsageTimeseriesModelStats[];
+}
+
+export interface UsageTimeseriesResult {
+  granularity: 'day' | 'week' | 'month';
+  buckets: UsageTimeseriesBucket[];
+}
+
+export interface UsageTimeseriesParams {
+  granularity?: 'day' | 'week' | 'month';
+  comboId?: string;
+  strategy?: string;
+  provider?: string;
+}
+
 export const usageRepo = {
   async insertBatch(db: GatewayDb, events: NewUsageEvent[]): Promise<void> {
     if (events.length === 0) return;
@@ -944,6 +974,124 @@ export const usageRepo = {
       totalCost: Math.round(Number(row?.total_cost ?? 0) * 1e6) / 1e6,
       costCurrency: 'USD',
       unknownCostCalls: Number(row?.unknown_cost_count ?? 0),
+    };
+  },
+
+  async queryTimeseries(
+    db: GatewayDb,
+    params: UsageTimeseriesParams = {},
+  ): Promise<UsageTimeseriesResult> {
+    const granularity =
+      params.granularity === 'month'
+        ? 'month'
+        : params.granularity === 'week'
+          ? 'week'
+          : 'day';
+
+    const whereConditions = [];
+
+    if (params.provider) {
+      whereConditions.push(sql`selected_provider = ${params.provider}`);
+    }
+    if (params.strategy) {
+      whereConditions.push(sql`strategy = ${params.strategy}`);
+    }
+    if (params.comboId) {
+      const cId = params.comboId.trim();
+      const withPrefix = cId.startsWith('combo/') ? cId : `combo/${cId}`;
+      const withoutPrefix = cId.startsWith('combo/') ? cId.slice(6) : cId;
+      const likePattern = `%${cId}%`;
+      whereConditions.push(
+        sql`(combo_id = ${cId} OR combo_id = ${withPrefix} OR combo_id = ${withoutPrefix} OR combo_id ILIKE ${likePattern} OR requested = ${cId} OR requested = ${withPrefix} OR requested = ${withoutPrefix} OR requested ILIKE ${likePattern})`,
+      );
+    }
+
+    const whereClause =
+      whereConditions.length > 0
+        ? sql`WHERE ${sql.join(whereConditions, sql` AND `)}`
+        : sql``;
+
+    const truncSql =
+      granularity === 'month'
+        ? sql`date_trunc('month', ts)`
+        : granularity === 'week'
+          ? sql`date_trunc('week', ts)`
+          : sql`date_trunc('day', ts)`;
+
+    const res = await db.execute<{
+      period: Date | string;
+      total_requests: string | number;
+      total_tokens: string | number;
+      tokens_in: string | number;
+      tokens_out: string | number;
+      models: any;
+    }>(sql`
+      WITH model_stats AS (
+        SELECT
+          ${truncSql} as period,
+          selected_model as model,
+          selected_provider as provider,
+          COUNT(*)::int as requests,
+          COALESCE(SUM(tokens_in + tokens_out), SUM(tokens_in), SUM(tokens_out), 0)::bigint as tokens,
+          COALESCE(SUM(tokens_in), 0)::bigint as tokens_in,
+          COALESCE(SUM(tokens_out), 0)::bigint as tokens_out
+        FROM usage_events
+        ${whereClause}
+        GROUP BY period, selected_model, selected_provider
+        ORDER BY period DESC, tokens DESC
+      ),
+      period_agg AS (
+        SELECT
+          period,
+          SUM(requests)::int as total_requests,
+          SUM(tokens)::bigint as total_tokens,
+          SUM(tokens_in)::bigint as tokens_in,
+          SUM(tokens_out)::bigint as tokens_out,
+          COALESCE(
+            json_agg(
+              json_build_object(
+                'model', model,
+                'provider', provider,
+                'requests', requests,
+                'tokens', tokens,
+                'tokensIn', tokens_in,
+                'tokensOut', tokens_out
+              )
+            ) FILTER (WHERE model IS NOT NULL),
+            '[]'::json
+          ) as models
+        FROM model_stats
+        GROUP BY period
+        ORDER BY period ASC
+      )
+      SELECT * FROM period_agg;
+    `);
+
+    const buckets: UsageTimeseriesBucket[] = res.rows.map((row) => {
+      let modelsList: UsageTimeseriesModelStats[] = [];
+      if (Array.isArray(row.models)) {
+        modelsList = row.models;
+      } else if (typeof row.models === 'string') {
+        try {
+          modelsList = JSON.parse(row.models);
+        } catch {
+          modelsList = [];
+        }
+      }
+
+      return {
+        period: row.period instanceof Date ? row.period.toISOString() : String(row.period),
+        totalRequests: Number(row.total_requests ?? 0),
+        totalTokens: Number(row.total_tokens ?? 0),
+        tokensIn: Number(row.tokens_in ?? 0),
+        tokensOut: Number(row.tokens_out ?? 0),
+        models: modelsList,
+      };
+    });
+
+    return {
+      granularity,
+      buckets,
     };
   },
 

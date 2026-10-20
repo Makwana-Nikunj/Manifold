@@ -1,16 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { api } from '../api.js';
 import { Modal } from '../components/Modal.js';
 import { EmptyState, ErrorState, LoadingSpinner } from '../components/StateViews.js';
-import type { UsageEvent, UsageStep, UsageSummary } from '../types.js';
+import { UsageBarChart } from '../components/UsageBarChart.js';
+import type { UsageEvent, UsageStep, UsageSummary, UsageTimeseriesResponse } from '../types.js';
 
 export function UsagePage() {
   const [events, setEvents] = useState<UsageEvent[]>([]);
   const [summary, setSummary] = useState<UsageSummary | null>(null);
+  const [timeseries, setTimeseries] = useState<UsageTimeseriesResponse | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingTimeseries, setLoadingTimeseries] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Granularity & Date Filter for Bar Chart
+  const [granularity, setGranularity] = useState<'day' | 'week' | 'month'>('day');
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
   // Filters
   const [filterProvider, setFilterProvider] = useState<string>('');
@@ -28,6 +35,24 @@ export function UsagePage() {
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
   const [autoRefreshInterval, setAutoRefreshInterval] = useState<number>(0);
 
+  const fetchTimeseriesData = async (g = granularity) => {
+    setLoadingTimeseries(true);
+    try {
+      const trimmedCombo = filterCombo.trim();
+      const res = await api.getUsageTimeseries({
+        granularity: g,
+        comboId: trimmedCombo || undefined,
+        strategy: filterStrategy || undefined,
+        provider: filterProvider || undefined,
+      });
+      setTimeseries(res);
+    } catch {
+      // Non-fatal timeseries error
+    } finally {
+      setLoadingTimeseries(false);
+    }
+  };
+
   const fetchEventsAndSummary = async (cursor?: string, append = false) => {
     if (append) {
       setLoadingMore(true);
@@ -39,7 +64,7 @@ export function UsagePage() {
 
     try {
       const trimmedCombo = filterCombo.trim();
-      const [usageRes, summaryRes] = await Promise.all([
+      const [usageRes, summaryRes, timeseriesRes] = await Promise.all([
         api.getUsage({
           limit: 25,
           cursor,
@@ -54,6 +79,14 @@ export function UsagePage() {
               strategy: filterStrategy || undefined,
             })
           : Promise.resolve(null),
+        !cursor
+          ? api.getUsageTimeseries({
+              granularity,
+              comboId: trimmedCombo || undefined,
+              strategy: filterStrategy || undefined,
+              provider: filterProvider || undefined,
+            })
+          : Promise.resolve(null),
       ]);
 
       if (append) {
@@ -65,6 +98,9 @@ export function UsagePage() {
 
       if (summaryRes) {
         setSummary(summaryRes);
+      }
+      if (timeseriesRes) {
+        setTimeseries(timeseriesRes);
       }
       setLastUpdated(new Date());
     } catch (err: any) {
@@ -80,6 +116,13 @@ export function UsagePage() {
     void fetchEventsAndSummary();
   }, [filterProvider, filterStatus, filterCombo, filterStrategy]);
 
+  // Handle granularity change
+  const handleGranularityChange = (g: 'day' | 'week' | 'month') => {
+    setGranularity(g);
+    setSelectedDate(null);
+    void fetchTimeseriesData(g);
+  };
+
   // Auto-refresh timer
   useEffect(() => {
     if (autoRefreshInterval <= 0) return;
@@ -87,7 +130,7 @@ export function UsagePage() {
       void fetchEventsAndSummary();
     }, autoRefreshInterval);
     return () => clearInterval(timer);
-  }, [autoRefreshInterval, filterProvider, filterStatus, filterCombo, filterStrategy]);
+  }, [autoRefreshInterval, filterProvider, filterStatus, filterCombo, filterStrategy, granularity]);
 
   const handleLoadMore = () => {
     if (nextCursor) {
@@ -103,16 +146,42 @@ export function UsagePage() {
       const res = await api.getUsageSteps(ev.id);
       setEventSteps(res.steps || []);
     } catch {
-      // Step drilldown is optional; attempt array remains available
       setEventSteps([]);
     } finally {
       setLoadingSteps(false);
     }
   };
 
+  // Filter events by selected date from bar chart if active
+  const filteredEvents = useMemo(() => {
+    if (!selectedDate) return events;
+    return events.filter((ev) => {
+      const evDate = new Date(ev.ts);
+      const targetDate = new Date(selectedDate);
+      if (granularity === 'month') {
+        return (
+          evDate.getFullYear() === targetDate.getFullYear() &&
+          evDate.getMonth() === targetDate.getMonth()
+        );
+      }
+      if (granularity === 'week') {
+        const diffDays = Math.floor(
+          (evDate.getTime() - targetDate.getTime()) / (1000 * 60 * 60 * 24),
+        );
+        return diffDays >= 0 && diffDays < 7;
+      }
+      return evDate.toDateString() === targetDate.toDateString();
+    });
+  }, [events, selectedDate, granularity]);
+
   if (loading && events.length === 0) return <LoadingSpinner text="Loading usage logs..." />;
   if (error && events.length === 0)
     return <ErrorState message={error} onRetry={() => fetchEventsAndSummary()} />;
+
+  const avgTokensPerRequest =
+    summary && summary.totalRequests > 0
+      ? Math.round((summary.totalTokensIn + summary.totalTokensOut) / summary.totalRequests)
+      : 0;
 
   return (
     <div className="page-container">
@@ -120,7 +189,7 @@ export function UsagePage() {
         <div>
           <h2>Usage & Inference Events</h2>
           <p className="page-subtitle">
-            Keyset-paginated inference requests, latency logs, cost tracking, and granular step drill-downs
+            Keyset-paginated inference requests, latency logs, token tracking, and granular step drill-downs
           </p>
         </div>
 
@@ -231,16 +300,24 @@ export function UsagePage() {
 
       {/* Usage & Cost Summary Cards (§6.5, §6.12, Task 11.7) */}
       {summary && (
-        <div className="summary-cards-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+        <div
+          className="summary-cards-grid"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+            gap: '1rem',
+            marginBottom: '1.5rem',
+          }}
+        >
           <div className="card" style={{ padding: '1rem' }}>
             <div className="meta-text">Total Requests</div>
             <div style={{ fontSize: '1.5rem', fontWeight: 'bold' }}>{summary.totalRequests.toLocaleString()}</div>
-            <div className="meta-text">{summary.successfulRequests} success / {summary.errorRequests} errors</div>
+            <div className="meta-text">{summary.successfulRequests.toLocaleString()} success / {summary.errorRequests.toLocaleString()} errors</div>
           </div>
 
           <div className="card" style={{ padding: '1rem' }}>
             <div className="meta-text">Total Tokens</div>
-            <div style={{ fontSize: '1.5rem', fontWeight: 'bold' }}>
+            <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--color-primary-light, #818cf8)' }}>
               {(summary.totalTokensIn + summary.totalTokensOut).toLocaleString()}
             </div>
             <div className="meta-text">
@@ -249,11 +326,19 @@ export function UsagePage() {
           </div>
 
           <div className="card" style={{ padding: '1rem' }}>
+            <div className="meta-text">Avg Tokens / Request</div>
+            <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#10b981' }}>
+              {avgTokensPerRequest.toLocaleString()}
+            </div>
+            <div className="meta-text">Tokens per inference call</div>
+          </div>
+
+          <div className="card" style={{ padding: '1rem' }}>
             <div className="meta-text">Total Known Spend</div>
             <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--color-primary, #6366f1)' }}>
               ${summary.totalCost.toFixed(4)} {summary.costCurrency || 'USD'}
             </div>
-            <div className="meta-text">Actual & estimate committed charges</div>
+            <div className="meta-text">Committed charges</div>
           </div>
 
           <div className="card" style={{ padding: '1rem' }}>
@@ -266,6 +351,17 @@ export function UsagePage() {
         </div>
       )}
 
+      {/* Interactive Day/Week/Month Token & Request Bar Chart with Model Hover Popover */}
+      <UsageBarChart
+        data={timeseries}
+        loading={loadingTimeseries}
+        granularity={granularity}
+        onGranularityChange={handleGranularityChange}
+        selectedDate={selectedDate}
+        onSelectDate={setSelectedDate}
+      />
+
+      {/* Inference Events Table */}
       {events.length === 0 ? (
         <EmptyState
           title="No usage recorded yet"
@@ -273,90 +369,183 @@ export function UsagePage() {
         />
       ) : (
         <div className="table-card">
+          <div className="table-card-header">
+            <div className="table-card-title-group">
+              <span style={{ fontSize: '1.1rem' }}>⚡</span>
+              <h4 className="table-card-title">Inference Activity Log</h4>
+              <span className="badge badge-secondary" style={{ fontSize: '0.72rem' }}>
+                {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'}
+              </span>
+              {selectedDate && (
+                <span className="badge badge-primary-subtle" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <span>Filtered: {new Date(selectedDate).toLocaleDateString()}</span>
+                  <button
+                    onClick={() => setSelectedDate(null)}
+                    style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: '0 2px' }}
+                    title="Clear date filter"
+                  >
+                    ✕
+                  </button>
+                </span>
+              )}
+            </div>
+
+            <span className="meta-text" style={{ fontSize: '0.75rem' }}>
+              Showing {filteredEvents.length} of {summary?.totalRequests.toLocaleString() ?? events.length} requests
+            </span>
+          </div>
+
           <table className="data-table">
             <thead>
               <tr>
-                <th>Time</th>
+                <th style={{ width: '130px' }}>Time</th>
                 <th>Requested</th>
                 <th>Served By</th>
-                <th>Cost / Basis</th>
-                <th>Status</th>
-                <th>Latency</th>
-                <th>Tokens</th>
-                <th>Attempts</th>
-                <th>Details</th>
+                <th style={{ width: '100px' }}>Status</th>
+                <th style={{ width: '120px' }}>Latency</th>
+                <th style={{ width: '150px' }}>Tokens / Req</th>
+                <th style={{ width: '110px' }}>Cost</th>
+                <th style={{ width: '100px' }}>Attempts</th>
+                <th style={{ width: '90px', textAlign: 'right' }}>Details</th>
               </tr>
             </thead>
             <tbody>
-              {events.map((ev) => (
-                <tr key={ev.id}>
-                  <td>
-                    <span className="timestamp-text">{new Date(ev.ts).toLocaleTimeString()}</span>
-                    <div className="meta-text">{new Date(ev.ts).toLocaleDateString()}</div>
-                  </td>
-                  <td>
-                    <code>{ev.requested}</code>
-                    {ev.strategy && <div className="meta-text">Strategy: {ev.strategy}</div>}
-                  </td>
-                  <td>
-                    <strong>{ev.selectedProvider}</strong>
-                    <div className="meta-text">{ev.selectedModel}</div>
-                  </td>
-                  <td>
-                    {ev.costAmount != null ? (
-                      <div>
-                        <strong>${ev.costAmount.toFixed(4)}</strong>
-                        {ev.costBasis === 'estimate' && (
-                          <span className="badge badge-warning" style={{ marginLeft: '4px', fontSize: '0.7rem' }}>
-                            est
-                          </span>
-                        )}
+              {filteredEvents.map((ev) => {
+                const totalTokens = (ev.tokensIn ?? 0) + (ev.tokensOut ?? 0);
+                const hasTokens = ev.tokensIn !== null || ev.tokensOut !== null;
+
+                return (
+                  <tr key={ev.id}>
+                    <td>
+                      <span className="timestamp-text" style={{ fontWeight: 600 }}>
+                        {new Date(ev.ts).toLocaleTimeString()}
+                      </span>
+                      <div className="meta-text">{new Date(ev.ts).toLocaleDateString()}</div>
+                    </td>
+
+                    <td>
+                      <div className="combo-pill">
+                        <code>{ev.requested}</code>
                       </div>
-                    ) : (
-                      <span className="badge badge-secondary" style={{ fontSize: '0.75rem' }}>
-                        unknown
+                      {ev.strategy && (
+                        <div style={{ marginTop: '2px' }}>
+                          <span className="badge badge-secondary" style={{ fontSize: '0.68rem', padding: '1px 5px' }}>
+                            {ev.strategy}
+                          </span>
+                        </div>
+                      )}
+                    </td>
+
+                    <td>
+                      <div style={{ marginBottom: '2px' }}>
+                        <span className="badge badge-provider-subtle">{ev.selectedProvider}</span>
+                      </div>
+                      <span className="model-name-pill" title={ev.selectedModel}>
+                        {ev.selectedModel}
                       </span>
-                    )}
-                  </td>
-                  <td>
-                    <span
-                      className={`status-pill ${
-                        ev.status >= 200 && ev.status < 300
-                          ? 'status-healthy'
-                          : ev.status === 429
-                            ? 'status-warning'
-                            : 'status-danger'
-                      }`}
-                    >
-                      {ev.status}
-                    </span>
-                  </td>
-                  <td>
-                    {ev.latencyMs} ms
-                    {ev.ttftMs && <div className="meta-text">TTFT: {ev.ttftMs}ms</div>}
-                  </td>
-                  <td>
-                    {ev.tokensIn !== null || ev.tokensOut !== null ? (
-                      <span>
-                        {ev.tokensIn ?? 0} / {ev.tokensOut ?? 0}
+                    </td>
+
+                    <td>
+                      <span
+                        className={`status-pill ${
+                          ev.status >= 200 && ev.status < 300
+                            ? 'status-healthy'
+                            : ev.status === 429
+                              ? 'status-warning'
+                              : 'status-danger'
+                        }`}
+                      >
+                        <span
+                          className={`status-dot ${
+                            ev.status >= 200 && ev.status < 300
+                              ? 'status-dot-healthy'
+                              : ev.status === 429
+                                ? 'status-dot-warning'
+                                : 'status-dot-danger'
+                          }`}
+                        />
+                        {ev.status}
                       </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td>
-                    <span className="badge badge-attempts">
-                      {ev.attempts?.length || ev.fallbackCount + 1} try
-                      {ev.fallbackCount > 0 ? ` (${ev.fallbackCount} fallback)` : ''}
-                    </span>
-                  </td>
-                  <td>
-                    <button className="btn btn-ghost btn-xs" onClick={() => handleOpenTrail(ev)}>
-                      Drill-down →
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+
+                    <td>
+                      <div className="latency-cell">
+                        <span className="latency-val">{ev.latencyMs.toLocaleString()} ms</span>
+                        {ev.ttftMs && <span className="meta-text" style={{ fontSize: '0.7rem' }}>TTFT: {ev.ttftMs}ms</span>}
+                        <div className="latency-micro-bar">
+                          <div
+                            className="latency-micro-fill"
+                            style={{
+                              width: `${Math.min(100, Math.max(10, (ev.latencyMs / 3000) * 100))}%`,
+                              background: ev.latencyMs < 1000 ? '#10b981' : ev.latencyMs < 2500 ? '#f59e0b' : '#ef4444',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </td>
+
+                    {/* Tokens per Request (Empty Column Fixed) */}
+                    <td>
+                      {hasTokens ? (
+                        <div
+                          className="tokens-badge-cell"
+                          title={`Total: ${totalTokens.toLocaleString()} tokens (${(ev.tokensIn ?? 0).toLocaleString()} in / ${(ev.tokensOut ?? 0).toLocaleString()} out)`}
+                        >
+                          <span className="tokens-total-val">
+                            {totalTokens.toLocaleString()}{' '}
+                            <span style={{ fontSize: '0.72rem', fontWeight: 500, color: 'var(--color-text-muted)' }}>
+                              tok
+                            </span>
+                          </span>
+                          <span className="tokens-split-val">
+                            {(ev.tokensIn ?? 0).toLocaleString()} in · {(ev.tokensOut ?? 0).toLocaleString()} out
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="tokens-badge-cell" title="0 tokens reported">
+                          <span className="tokens-total-val" style={{ color: 'var(--color-text-muted)' }}>0 tok</span>
+                          <span className="tokens-split-val">0 in · 0 out</span>
+                        </div>
+                      )}
+                    </td>
+
+                    <td>
+                      {ev.costAmount != null ? (
+                        <div>
+                          <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.85rem' }}>
+                            ${ev.costAmount.toFixed(4)}
+                          </strong>
+                          {ev.costBasis === 'estimate' && (
+                            <span
+                              className="badge badge-warning"
+                              style={{ marginLeft: '4px', fontSize: '0.68rem', padding: '1px 4px' }}
+                            >
+                              est
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="badge badge-secondary" style={{ fontSize: '0.7rem', padding: '1px 5px' }}>
+                          unknown
+                        </span>
+                      )}
+                    </td>
+
+                    <td>
+                      <span className="badge badge-attempts" style={{ fontSize: '0.72rem' }}>
+                        {ev.attempts?.length || ev.fallbackCount + 1} try
+                        {ev.fallbackCount > 0 ? ` (${ev.fallbackCount} fallback)` : ''}
+                      </span>
+                    </td>
+
+                    <td style={{ textAlign: 'right' }}>
+                      <button className="btn btn-ghost btn-xs" onClick={() => handleOpenTrail(ev)}>
+                        Drill-down →
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
 
@@ -386,8 +575,7 @@ export function UsagePage() {
                 Requested: <code>{selectedEvent.requested}</code>
               </div>
               <div>
-                Served by: <strong>{selectedEvent.selectedProvider}</strong> (
-                {selectedEvent.selectedModel})
+                Served by: <strong>{selectedEvent.selectedProvider}</strong> ({selectedEvent.selectedModel})
               </div>
               <div>
                 Overall Status: <strong>{selectedEvent.status}</strong> ({selectedEvent.latencyMs} ms)
