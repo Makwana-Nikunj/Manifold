@@ -32,6 +32,9 @@ export interface DraftCandidate {
   accountId?: string | null;
 }
 
+const stripComboPrefix = (name: string) =>
+  name.startsWith('combo/') ? name.slice('combo/'.length) : name;
+
 export function CombosPage() {
   const [combos, setCombos] = useState<Combo[]>([]);
   const [models, setModels] = useState<GatewayModel[]>([]);
@@ -273,7 +276,7 @@ export function CombosPage() {
         models: modelsToAdd,
         autoTopFree,
       });
-      setActionSuccessMsg(`Added ${res.addedCount} model(s) to ${res.combo.name}!`);
+      setActionSuccessMsg(`Added ${res.addedCount} model(s) to ${stripComboPrefix(res.combo.name)}!`);
       setTimeout(() => setActionSuccessMsg(null), 4000);
       await fetchData();
       if (discoveryCombo) {
@@ -475,7 +478,7 @@ export function CombosPage() {
 
   const handleOpenEditModal = (combo: Combo) => {
     setEditingCombo(combo);
-    setName(combo.name);
+    setName(stripComboPrefix(combo.name));
     setDescription(combo.description || '');
     setIsEnabled(combo.enabled);
     setStrategy(combo.strategy || 'fallback');
@@ -597,7 +600,7 @@ export function CombosPage() {
   };
 
   const handleDeleteCombo = async (id: string, comboName: string) => {
-    if (!confirm(`Are you sure you want to delete combo "${comboName}"?`)) return;
+    if (!confirm(`Are you sure you want to delete combo "${stripComboPrefix(comboName)}"?`)) return;
     try {
       await api.deleteCombo(id);
       setCombos((prev) => prev.filter((c) => c.id !== id));
@@ -709,7 +712,7 @@ export function CombosPage() {
                   <div>
                     <div className="combo-title-row">
                       <span className="virtual-badge">Virtual Model</span>
-                      <span className="combo-badge">{combo.name}</span>
+                      <span className="combo-badge">{stripComboPrefix(combo.name)}</span>
                       <span className="strategy-badge">{combo.strategy || 'fallback'}</span>
                       <span
                         className={`status-pill ${combo.enabled ? 'status-healthy' : 'status-disabled'}`}
@@ -895,7 +898,7 @@ export function CombosPage() {
       {/* Plan Preview / Explain Modal */}
       {explainCombo && (
         <Modal
-          title={`Routing Plan Preview — ${explainCombo.name}`}
+          title={`Routing Plan Preview — ${stripComboPrefix(explainCombo.name)}`}
           onClose={() => setExplainCombo(null)}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -1022,7 +1025,7 @@ export function CombosPage() {
       {isCreateModalOpen && (
         <Modal
           size="xl"
-          title={editingCombo ? `Edit Virtual Model (${editingCombo.name})` : "Create Virtual Model"}
+          title={editingCombo ? `Edit Virtual Model (${stripComboPrefix(editingCombo.name)})` : "Create Virtual Model"}
           onClose={() => {
             setIsCreateModalOpen(false);
             setEditingCombo(null);
@@ -1759,7 +1762,7 @@ export function CombosPage() {
       {discoveryCombo && (
         <Modal
           size="xl"
-          title={`Discover Free & Better Models — ${discoveryCombo.name}`}
+          title={`Discover Free & Better Models — ${stripComboPrefix(discoveryCombo.name)}`}
           onClose={() => {
             setDiscoveryCombo(null);
             setDiscoveryData(null);
