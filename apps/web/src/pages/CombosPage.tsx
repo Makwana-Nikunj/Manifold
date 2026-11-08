@@ -273,7 +273,7 @@ export function CombosPage() {
         models: modelsToAdd,
         autoTopFree,
       });
-      setActionSuccessMsg(`Added ${res.addedCount} model(s) to combo/${res.combo.name}!`);
+      setActionSuccessMsg(`Added ${res.addedCount} model(s) to ${res.combo.name}!`);
       setTimeout(() => setActionSuccessMsg(null), 4000);
       await fetchData();
       if (discoveryCombo) {
@@ -597,7 +597,7 @@ export function CombosPage() {
   };
 
   const handleDeleteCombo = async (id: string, comboName: string) => {
-    if (!confirm(`Are you sure you want to delete combo "combo/${comboName}"?`)) return;
+    if (!confirm(`Are you sure you want to delete combo "${comboName}"?`)) return;
     try {
       await api.deleteCombo(id);
       setCombos((prev) => prev.filter((c) => c.id !== id));
@@ -709,7 +709,7 @@ export function CombosPage() {
                   <div>
                     <div className="combo-title-row">
                       <span className="virtual-badge">Virtual Model</span>
-                      <span className="combo-badge">combo/{combo.name}</span>
+                      <span className="combo-badge">{combo.name}</span>
                       <span className="strategy-badge">{combo.strategy || 'fallback'}</span>
                       <span
                         className={`status-pill ${combo.enabled ? 'status-healthy' : 'status-disabled'}`}
@@ -895,7 +895,7 @@ export function CombosPage() {
       {/* Plan Preview / Explain Modal */}
       {explainCombo && (
         <Modal
-          title={`Routing Plan Preview — combo/${explainCombo.name}`}
+          title={`Routing Plan Preview — ${explainCombo.name}`}
           onClose={() => setExplainCombo(null)}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -1022,7 +1022,7 @@ export function CombosPage() {
       {isCreateModalOpen && (
         <Modal
           size="xl"
-          title={editingCombo ? `Edit Virtual Model (combo/${editingCombo.name})` : "Create Virtual Model"}
+          title={editingCombo ? `Edit Virtual Model (${editingCombo.name})` : "Create Virtual Model"}
           onClose={() => {
             setIsCreateModalOpen(false);
             setEditingCombo(null);
@@ -1041,7 +1041,7 @@ export function CombosPage() {
             >
               <div>
                 <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text)', marginBottom: '0.35rem', display: 'block' }}>
-                  Virtual Model Name <span style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}>(combo/&lt;name&gt;)</span>
+                  Virtual Model Name <span style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}>(&lt;name&gt;)</span>
                 </label>
                 <input
                   type="text"
@@ -1759,7 +1759,7 @@ export function CombosPage() {
       {discoveryCombo && (
         <Modal
           size="xl"
-          title={`Discover Free & Better Models — combo/${discoveryCombo.name}`}
+          title={`Discover Free & Better Models — ${discoveryCombo.name}`}
           onClose={() => {
             setDiscoveryCombo(null);
             setDiscoveryData(null);
