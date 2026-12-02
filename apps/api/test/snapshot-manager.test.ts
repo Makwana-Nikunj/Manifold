@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EnvironmentConfig } from '@manifold/shared';
+import { EnvironmentConfigSchema, type EnvironmentConfig } from '@manifold/shared';
 import { encryptCredentials, type KeyRing } from '../src/crypto/encryption.js';
 import {
   accountsRepo,
   combosRepo,
   keysRepo,
   modelsRepo,
+  providerSettingsRepo,
   settingsRepo,
   type GatewayDb,
 } from '../src/db/repositories.js';
@@ -17,7 +18,7 @@ describe('SnapshotManager', () => {
   const keyring: KeyRing = { v1: keyV1 };
   const encKeysJson = JSON.stringify({ v1: keyV1.toString('base64') });
 
-  const mockConfig: EnvironmentConfig = {
+  const mockConfig: EnvironmentConfig = EnvironmentConfigSchema.parse({
     NODE_ENV: 'test',
     APP_ENV: 'dev',
     PORT: 3000,
@@ -30,7 +31,7 @@ describe('SnapshotManager', () => {
     MAX_UPSTREAM_CONCURRENCY: 32,
     USAGE_RETENTION_DAYS: 30,
     ENABLE_NEW_STRATEGIES: false,
-  };
+  });
 
   const mockDb = {} as unknown as GatewayDb;
 
@@ -80,6 +81,16 @@ describe('SnapshotManager', () => {
       },
     ]);
     vi.spyOn(combosRepo, 'getAllWithCandidates').mockResolvedValue([]);
+    vi.spyOn(providerSettingsRepo, 'getAll').mockResolvedValue([
+      {
+        provider: 'openai',
+        autoFetchModels: true,
+        autoSyncModels: false,
+        autoHideFailedModels: true,
+        noticeAck: null,
+        updatedAt: new Date(),
+      },
+    ]);
     vi.spyOn(keysRepo, 'getAll').mockResolvedValue([
       {
         id: 'key123',
@@ -108,6 +119,7 @@ describe('SnapshotManager', () => {
 
     expect(snapshot.models.has('openai/gpt-4o')).toBe(true);
     expect(snapshot.apiKeys.has('key123')).toBe(true);
+    expect(snapshot.providerSettings?.get('openai')?.autoFetchModels).toBe(true);
   });
 
   it('preserves last-known-good snapshot and sets stale flag on refresh failure', async () => {
@@ -119,6 +131,16 @@ describe('SnapshotManager', () => {
     vi.spyOn(accountsRepo, 'getAll').mockResolvedValue([]);
     vi.spyOn(modelsRepo, 'getAll').mockResolvedValue([]);
     vi.spyOn(combosRepo, 'getAllWithCandidates').mockResolvedValue([]);
+    vi.spyOn(providerSettingsRepo, 'getAll').mockResolvedValue([
+      {
+        provider: 'openai',
+        autoFetchModels: true,
+        autoSyncModels: false,
+        autoHideFailedModels: true,
+        noticeAck: null,
+        updatedAt: new Date(),
+      },
+    ]);
     vi.spyOn(keysRepo, 'getAll').mockResolvedValue([]);
 
     const manager = new SnapshotManager({ db: mockDb, config: mockConfig });
@@ -143,6 +165,16 @@ describe('SnapshotManager', () => {
     vi.spyOn(accountsRepo, 'getAll').mockResolvedValue([]);
     vi.spyOn(modelsRepo, 'getAll').mockResolvedValue([]);
     vi.spyOn(combosRepo, 'getAllWithCandidates').mockResolvedValue([]);
+    vi.spyOn(providerSettingsRepo, 'getAll').mockResolvedValue([
+      {
+        provider: 'openai',
+        autoFetchModels: true,
+        autoSyncModels: false,
+        autoHideFailedModels: true,
+        noticeAck: null,
+        updatedAt: new Date(),
+      },
+    ]);
     vi.spyOn(keysRepo, 'getAll').mockResolvedValue([
       {
         id: 'key-to-revoke',
@@ -165,5 +197,23 @@ describe('SnapshotManager', () => {
     manager.patchKeyRevoked('key-to-revoke', revokedTime);
 
     expect(manager.getSnapshot()?.apiKeys.get('key-to-revoke')?.revokedAt).toEqual(revokedTime);
+  });
+
+  it('uses 1-hour default refresh interval and skips timer when refreshIntervalMs is 0', async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const managerDefault = new SnapshotManager({ db: mockDb, config: mockConfig });
+    managerDefault.startPeriodicRefresh();
+    expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 3_600_000);
+    managerDefault.stopPeriodicRefresh();
+
+    setIntervalSpy.mockClear();
+    const managerDisabled = new SnapshotManager({
+      db: mockDb,
+      config: mockConfig,
+      refreshIntervalMs: 0,
+    });
+    managerDisabled.startPeriodicRefresh();
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    managerDisabled.stopPeriodicRefresh();
   });
 });

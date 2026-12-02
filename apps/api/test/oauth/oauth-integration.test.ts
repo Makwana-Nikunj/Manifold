@@ -6,13 +6,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config/index.js';
 import { parseKeyRing } from '../../src/crypto/encryption.js';
 import { closeDb, initDb, type GatewayDb } from '../../src/db/client.js';
-import { oauthFlows, providerAccounts } from '../../src/db/schema.js';
-import { getPreset, PRESETS } from '../../src/providers/presets.js';
+import { providerAccounts } from '../../src/db/schema.js';
+import { PRESETS } from '../../src/providers/presets.js';
 import { buildServer } from '../../src/server.js';
 import { createSessionToken, SESSION_COOKIE_NAME } from '../../src/services/admin-auth.js';
 import { FakeOAuthDriver } from '../../src/services/oauth/drivers/fake-oauth.js';
 import {
-  getOAuthCoordinator,
+  getFlowStore,
   initOAuthServices,
 } from '../../src/services/oauth/index.js';
 import { setSnapshotManager, SnapshotManager } from '../../src/snapshot/index.js';
@@ -45,7 +45,6 @@ describe('OAuth End-to-End Integration Suite (Phase 16–18, Section 9.2)', () =
     db = dbClient.db;
 
     // Clean up any old test rows
-    await db.delete(oauthFlows);
     await db.delete(providerAccounts).where(eq(providerAccounts.provider, 'fake-oauth'));
     await db.delete(providerAccounts).where(eq(providerAccounts.provider, 'fake-oauth-device'));
 
@@ -77,14 +76,14 @@ describe('OAuth End-to-End Integration Suite (Phase 16–18, Section 9.2)', () =
     PRESETS['fake-oauth']!.baseUrl = originalFakeOAuthBaseUrl;
     PRESETS['fake-oauth-device']!.baseUrl = originalFakeDeviceBaseUrl;
 
-    await db.delete(oauthFlows);
+    getFlowStore().clear();
     await server.close();
     await fakeUpstream.close();
     await closeDb();
   });
 
-  beforeEach(async () => {
-    await db.delete(oauthFlows);
+  beforeEach(() => {
+    getFlowStore().clear();
   });
 
   // ---------------------------------------------------------------------------

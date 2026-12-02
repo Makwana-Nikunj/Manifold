@@ -4,7 +4,7 @@ import type { EnvironmentConfig } from '@manifold/shared';
 import { encryptCredentials, type KeyRing } from '../../crypto/encryption.js';
 import type { GatewayDb } from '../../db/client.js';
 import { withConfigTransaction } from '../../db/repositories.js';
-import { oauthFlows, providerAccounts } from '../../db/schema.js';
+import { providerAccounts } from '../../db/schema.js';
 import { logger } from '../../observability/index.js';
 import { getPreset } from '../../providers/presets.js';
 import type { SnapshotManager } from '../../snapshot/manager.js';
@@ -378,11 +378,6 @@ export class OAuthCoordinator {
               updatedAt: new Date(),
             })
             .where(eq(providerAccounts.id, existing.id));
-
-          await tx
-            .update(oauthFlows)
-            .set({ status: 'connected', accountId: existing.id })
-            .where(eq(oauthFlows.id, flowId));
         },
       );
 
@@ -442,16 +437,13 @@ export class OAuthCoordinator {
             credRev: 1,
             oauthSubjectHash: subjectHash,
           });
-
-          await tx
-            .update(oauthFlows)
-            .set({ status: 'connected', accountId: newId })
-            .where(eq(oauthFlows.id, flowId));
         },
       );
 
       targetAccountId = newId;
     }
+
+    await this.flowStore.updateFlowStatus(flowId, 'connected', targetAccountId);
 
     // Refresh snapshot so newly created accounts are available in memory
     await this.snapshotManager.refresh();

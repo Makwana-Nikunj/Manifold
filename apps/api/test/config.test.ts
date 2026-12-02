@@ -24,6 +24,20 @@ describe('EnvironmentConfigSchema', () => {
       expect(result.data.APP_ENV).toBe('dev');
       expect(result.data.PORT).toBe(3000);
       expect(result.data.MAX_UPSTREAM_CONCURRENCY).toBe(32);
+      expect(result.data.SNAPSHOT_REFRESH_INTERVAL_MS).toBe(3_600_000);
+      expect(result.data.USAGE_FLUSH_INTERVAL_MS).toBe(0);
+      expect(result.data.USAGE_FLUSH_BATCH_SIZE).toBe(40);
+    }
+  });
+
+  it('allows overriding SNAPSHOT_REFRESH_INTERVAL_MS including 0 to disable', () => {
+    const disabled = EnvironmentConfigSchema.safeParse({
+      ...validEnv,
+      SNAPSHOT_REFRESH_INTERVAL_MS: '0',
+    });
+    expect(disabled.success).toBe(true);
+    if (disabled.success) {
+      expect(disabled.data.SNAPSHOT_REFRESH_INTERVAL_MS).toBe(0);
     }
   });
 

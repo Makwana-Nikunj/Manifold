@@ -52,7 +52,11 @@ async function main() {
   }
 
   // Step 4: Snapshot manager with background retry loop
-  const snapshotManager = new SnapshotManager({ db, config });
+  const snapshotManager = new SnapshotManager({
+    db,
+    config,
+    refreshIntervalMs: config.SNAPSHOT_REFRESH_INTERVAL_MS,
+  });
   setSnapshotManager(snapshotManager);
 
   // Step 4b: Initialize OAuth services (§5, §6, Phase 16 & 17)
@@ -169,6 +173,10 @@ async function main() {
   });
 
   // Step 7: Start background usage buffer, retention job, and keep-alive
+  defaultUsageBuffer.configure({
+    flushIntervalMs: config.USAGE_FLUSH_INTERVAL_MS,
+    batchThreshold: config.USAGE_FLUSH_BATCH_SIZE,
+  });
   defaultUsageBuffer.start();
   defaultUsageRetentionJob.start();
   keepAlive();

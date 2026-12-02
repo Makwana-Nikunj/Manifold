@@ -52,13 +52,13 @@ export const PREAMBLE_MAX_BYTES = 16_384;
 export const DB_POOL_MAX = 5;
 export const DB_ACQUIRE_TIMEOUT_MS = 5_000;
 
-/** Snapshot refresh interval in milliseconds */
-export const SNAPSHOT_REFRESH_INTERVAL_MS = 60_000;
+/** Snapshot refresh interval in milliseconds (1 hour default to allow serverless DB auto-suspend) */
+export const SNAPSHOT_REFRESH_INTERVAL_MS = 3_600_000;
 
-/** Usage buffer settings */
+/** Usage buffer settings (bucket-only by default: flush every 40 events, no timer) */
 export const USAGE_BUFFER_MAX = 5_000;
-export const USAGE_FLUSH_INTERVAL_MS = 5_000;
-export const USAGE_FLUSH_BATCH_SIZE = 100;
+export const USAGE_FLUSH_INTERVAL_MS = 0;
+export const USAGE_FLUSH_BATCH_SIZE = 40;
 
 /** Retention cleanup batch size */
 export const RETENTION_CLEANUP_BATCH_SIZE = 5_000;

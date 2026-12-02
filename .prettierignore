@@ -5,3 +5,6 @@ coverage/
 *.d.ts
 personal_ai_gateway_master_plan.md
 apps/api/drizzle/
+.claude/
+.gemini/
+scratch/

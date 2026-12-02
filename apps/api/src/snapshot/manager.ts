@@ -5,11 +5,13 @@ import {
   combosRepo,
   keysRepo,
   modelsRepo,
+  providerSettingsRepo,
   settingsRepo,
   type ApiKey,
   type ComboWithCandidates,
   type GatewayDb,
   type Model,
+  type ProviderSetting,
 } from '../db/repositories.js';
 import { healthTracker } from '../observability/index.js';
 import { extractAccountApiKey } from '../services/credentials/oauth-strategy.js';
@@ -25,7 +27,12 @@ export interface DecryptedAccount {
   status: string;
   authType?: string;
   expiresAt?: number | null;
+  maskedIdentity?: string | null;
+  oauthMeta?: Record<string, unknown> | null;
   lastCheckedAt: Date | null;
+  lastTestAt?: Date | null;
+  lastTestStatus?: string | null;
+  lastErrorCategory?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -39,6 +46,7 @@ export interface ConfigSnapshot {
   models: Map<string, Model>;
   combos: Map<string, ComboWithCandidates>;
   apiKeys: Map<string, ApiKey>;
+  providerSettings?: Map<string, ProviderSetting>;
   settings: Record<string, unknown>;
   enableNewStrategies?: boolean;
 }
@@ -55,7 +63,8 @@ export class SnapshotManager {
   constructor(opts: { db: GatewayDb; config: EnvironmentConfig; refreshIntervalMs?: number }) {
     this.db = opts.db;
     this.config = opts.config;
-    this.refreshIntervalMs = opts.refreshIntervalMs ?? 60_000;
+    this.refreshIntervalMs =
+      opts.refreshIntervalMs ?? opts.config.SNAPSHOT_REFRESH_INTERVAL_MS;
     this.keyring = parseKeyRing(opts.config.ENC_KEYS);
   }
 
@@ -101,6 +110,29 @@ export class SnapshotManager {
     }
   }
 
+  public patchAccountTestStatus(
+    accountId: string,
+    status: string,
+    checkedAt: Date,
+    meta?: {
+      lastTestAt?: Date;
+      lastTestStatus?: string;
+      lastErrorCategory?: string | null;
+    },
+  ): void {
+    if (!this.currentSnapshot) return;
+    const account = this.currentSnapshot.accounts.get(accountId);
+    if (account) {
+      account.status = status;
+      account.lastCheckedAt = checkedAt;
+      if (meta?.lastTestAt !== undefined) account.lastTestAt = meta.lastTestAt;
+      if (meta?.lastTestStatus !== undefined) account.lastTestStatus = meta.lastTestStatus;
+      if (meta?.lastErrorCategory !== undefined) {
+        account.lastErrorCategory = meta.lastErrorCategory;
+      }
+    }
+  }
+
   /**
    * Load the snapshot initially or refresh if database version has changed.
    * Atomic swap ensures readers never see intermediate states.
@@ -125,13 +157,15 @@ export class SnapshotManager {
       }
 
       // Load all records from database
-      const [rawAccounts, rawModels, rawCombos, rawKeys, rawSettings] = await Promise.all([
-        accountsRepo.getAll(this.db),
-        modelsRepo.getAll(this.db),
-        combosRepo.getAllWithCandidates(this.db),
-        keysRepo.getAll(this.db),
-        this.loadSettingsMap(),
-      ]);
+      const [rawAccounts, rawModels, rawCombos, rawKeys, rawProviderSettings, rawSettings] =
+        await Promise.all([
+          accountsRepo.getAll(this.db),
+          modelsRepo.getAll(this.db),
+          combosRepo.getAllWithCandidates(this.db),
+          keysRepo.getAll(this.db),
+          providerSettingsRepo.getAll(this.db),
+          this.loadSettingsMap(),
+        ]);
 
       // Decrypt credentials into Secret wrapper
       const accounts = new Map<string, DecryptedAccount>();
@@ -176,7 +210,12 @@ export class SnapshotManager {
           status: acc.status,
           authType: acc.authType,
           expiresAt,
+          maskedIdentity: acc.maskedIdentity,
+          oauthMeta: acc.oauthMeta,
           lastCheckedAt: acc.lastCheckedAt,
+          lastTestAt: acc.lastTestAt,
+          lastTestStatus: acc.lastTestStatus,
+          lastErrorCategory: acc.lastErrorCategory,
           createdAt: acc.createdAt,
           updatedAt: acc.updatedAt,
         });
@@ -197,6 +236,11 @@ export class SnapshotManager {
         apiKeys.set(k.id, k);
       }
 
+      const providerSettings = new Map<string, ProviderSetting>();
+      for (const ps of rawProviderSettings) {
+        providerSettings.set(ps.provider, ps);
+      }
+
       const nextSnapshot: ConfigSnapshot = {
         version: dbVersion,
         loadedAt: new Date(),
@@ -206,6 +250,7 @@ export class SnapshotManager {
         models,
         combos,
         apiKeys,
+        providerSettings,
         settings: rawSettings,
         enableNewStrategies: this.config.ENABLE_NEW_STRATEGIES,
       };
@@ -244,9 +289,16 @@ export class SnapshotManager {
   }
 
   /**
-   * Start periodic background refresh interval.
+   * Start periodic background refresh interval (disabled when refreshIntervalMs <= 0).
    */
   public startPeriodicRefresh(): void {
+    // Align readiness DB-recency window with the active refresh schedule so /health/ready
+    // does not report false staleness while a serverless DB sleeps between refreshes.
+    healthTracker.setDbRecencyThresholdMs(
+      this.refreshIntervalMs > 0 ? Math.max(120_000, this.refreshIntervalMs * 2 + 60_000) : null,
+    );
+
+    if (this.refreshIntervalMs <= 0) return;
     if (this.refreshTimer) return;
     this.refreshTimer = setInterval(() => {
       void this.refresh().catch((err: unknown) => {
@@ -254,6 +306,7 @@ export class SnapshotManager {
         process.stderr.write(`[periodic-refresh-failed] ${msg}\n`);
       });
     }, this.refreshIntervalMs);
+    this.refreshTimer.unref();
   }
 
   /**

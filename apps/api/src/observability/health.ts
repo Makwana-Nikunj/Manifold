@@ -20,6 +20,11 @@ class HealthTracker {
   private _configStale = false;
   private _lastDbSuccess: number | null = null;
   private _bootstrapRequired = false;
+  private _dbRecencyThresholdMs: number | null = 120_000;
+
+  setDbRecencyThresholdMs(ms: number | null): void {
+    this._dbRecencyThresholdMs = ms;
+  }
 
   markSnapshotLoaded(): void {
     this._snapshotLoaded = true;
@@ -46,6 +51,7 @@ class HealthTracker {
     this._configStale = false;
     this._lastDbSuccess = null;
     this._bootstrapRequired = false;
+    this._dbRecencyThresholdMs = 120_000;
   }
 
   getStatus(): HealthStatus {
@@ -62,10 +68,14 @@ class HealthTracker {
     if (this._bootstrapRequired) return false;
     if (!this._snapshotLoaded) return false;
 
-    // DB must have succeeded within the last 2 minutes
-    const DB_RECENCY_MS = 120_000;
+    // DB must have succeeded at least once; enforce elapsed recency window when configured
     if (this._lastDbSuccess === null) return false;
-    if (Date.now() - this._lastDbSuccess > DB_RECENCY_MS) return false;
+    if (
+      this._dbRecencyThresholdMs !== null &&
+      Date.now() - this._lastDbSuccess > this._dbRecencyThresholdMs
+    ) {
+      return false;
+    }
 
     return true;
   }

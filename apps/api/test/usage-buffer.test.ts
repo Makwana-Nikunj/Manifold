@@ -104,4 +104,47 @@ describe('Phase 5: Usage Buffer & Retention Suite (§6.9, §6.11, Tasks 5.4, 5.6
     // Retention job instantiates and has runCleanup
     expect(typeof retention.runCleanup).toBe('function');
   });
+
+  it('defaults to 40-event bucket flushing with timer disabled when flushIntervalMs is 0', async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const buffer = new UsageBuffer();
+
+    buffer.start();
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    const flushSpy = vi.spyOn(buffer, 'flush').mockImplementation(async () => {
+      await Promise.resolve();
+    });
+
+    for (let i = 1; i <= 39; i++) {
+      buffer.push({
+        id: `bucket-ev-${i}`,
+        requestId: `bucket-req-${i}`,
+        requested: 'combo/default',
+        selectedProvider: 'openai',
+        selectedModel: 'gpt-4o',
+        status: 200,
+        latencyMs: 100,
+        attempts: [],
+        fallbackCount: 0,
+      });
+    }
+    expect(flushSpy).not.toHaveBeenCalled();
+
+    buffer.push({
+      id: 'bucket-ev-40',
+      requestId: 'bucket-req-40',
+      requested: 'combo/default',
+      selectedProvider: 'openai',
+      selectedModel: 'gpt-4o',
+      status: 200,
+      latencyMs: 100,
+      attempts: [],
+      fallbackCount: 0,
+    });
+    expect(flushSpy).toHaveBeenCalledTimes(1);
+
+    await buffer.stop();
+    setIntervalSpy.mockRestore();
+  });
 });

@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  SNAPSHOT_REFRESH_INTERVAL_MS,
+  USAGE_FLUSH_BATCH_SIZE,
+  USAGE_FLUSH_INTERVAL_MS,
+} from './constants.js';
 
 // ---------------------------------------------------------------------------
 // Gateway error response shape (OpenAI-compatible)
@@ -60,6 +65,24 @@ export const EnvironmentConfigSchema = z.object({
   OAUTH_MAX_PENDING_FLOWS: z.coerce.number().int().min(1).max(50).default(3),
   OAUTH_REFRESH_LEAD_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
   OAUTH_REFRESH_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
+  SNAPSHOT_REFRESH_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(86_400_000)
+    .default(SNAPSHOT_REFRESH_INTERVAL_MS),
+  USAGE_FLUSH_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(86_400_000)
+    .default(USAGE_FLUSH_INTERVAL_MS),
+  USAGE_FLUSH_BATCH_SIZE: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(1_000)
+    .default(USAGE_FLUSH_BATCH_SIZE),
 });
 
 export type EnvironmentConfig = z.infer<typeof EnvironmentConfigSchema>;

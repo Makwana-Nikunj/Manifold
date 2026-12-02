@@ -1,10 +1,8 @@
 import crypto from 'node:crypto';
 import { Secret } from '@manifold/shared';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config/index.js';
 import { parseKeyRing, type KeyRing } from '../../src/crypto/encryption.js';
-import { closeDb, initDb, type GatewayDb } from '../../src/db/client.js';
-import { oauthFlows } from '../../src/db/schema.js';
 import { REDACT_PATHS } from '../../src/observability/logger.js';
 import { DevicePollerRegistry } from '../../src/services/oauth/device-poller.js';
 import { OAuthError } from '../../src/services/oauth/errors.js';
@@ -18,23 +16,19 @@ import {
 import type { OAuthDriver, OAuthTokens } from '../../src/services/oauth/types.js';
 
 describe('OAuth Core & Cryptography Suite (Phase 16, Section 9.1)', () => {
-  let db: GatewayDb;
   let keyring: KeyRing;
   let flowStore: FlowStore;
   const keyVersion = 'v1';
 
-  beforeAll(async () => {
+  beforeAll(() => {
     const config = loadConfig();
-    const dbClient = initDb({ config });
-    db = dbClient.db;
     keyring = parseKeyRing(config.ENC_KEYS);
-    flowStore = new FlowStore(db, keyVersion, keyring);
-    await db.delete(oauthFlows);
+    flowStore = new FlowStore(null, keyVersion, keyring);
+    flowStore.clear();
   });
 
-  afterAll(async () => {
-    await db.delete(oauthFlows);
-    await closeDb();
+  afterAll(() => {
+    flowStore.clear();
   });
 
   // ---------------------------------------------------------------------------
@@ -227,6 +221,39 @@ describe('OAuth Core & Cryptography Suite (Phase 16, Section 9.1)', () => {
     it('sweepExpiredFlows cleans terminal rows and expired flows', async () => {
       const cleaned = await flowStore.sweepExpiredFlows();
       expect(typeof cleaned).toBe('number');
+    });
+
+    it('supports getFlow expiry transition, cancelFlow, and abortPendingDeviceFlowsOnBoot in memory', async () => {
+      const expired = await flowStore.createPkceFlow({
+        preset: 'fake-oauth',
+        sessionId: testSessionId,
+        ttlSeconds: -1,
+        keyVersion,
+        keyring,
+      });
+      const fetchedExpired = await flowStore.getFlow(expired.flowId);
+      expect(fetchedExpired?.status).toBe('expired');
+
+      const pending = await flowStore.createPkceFlow({
+        preset: 'fake-oauth',
+        sessionId: testSessionId,
+        ttlSeconds: 300,
+        keyVersion,
+        keyring,
+      });
+      expect(await flowStore.cancelFlow(pending.flowId, testSessionId)).toBe(true);
+      expect((await flowStore.getFlow(pending.flowId))?.status).toBe('cancelled');
+
+      const device = await flowStore.createDeviceFlow({
+        preset: 'kilocode',
+        sessionId: testSessionId,
+        userCode: 'ABCD-1234',
+        verificationUri: 'https://example.com/device',
+        intervalS: 5,
+        expiresInS: 300,
+      });
+      expect(await flowStore.abortPendingDeviceFlowsOnBoot()).toBeGreaterThanOrEqual(1);
+      expect((await flowStore.getFlow(device.flowId))?.status).toBe('aborted');
     });
   });
 

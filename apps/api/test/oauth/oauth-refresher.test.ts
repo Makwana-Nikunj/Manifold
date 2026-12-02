@@ -11,7 +11,7 @@ import {
 } from '../../src/crypto/encryption.js';
 import { closeDb, initDb, type GatewayDb } from '../../src/db/client.js';
 import { withConfigTransaction } from '../../src/db/repositories.js';
-import { oauthFlows, providerAccounts } from '../../src/db/schema.js';
+import { providerAccounts } from '../../src/db/schema.js';
 import { serializeOAuthCredentials } from '../../src/services/credentials/oauth-strategy.js';
 import { HealthState } from '../../src/services/health-state.js';
 import { OAuthCoordinator, computeOAuthSubjectHash } from '../../src/services/oauth/coordinator.js';
@@ -42,14 +42,14 @@ describe('OAuth Refresher, CAS & Concurrency Suite (Phase 17, Section 9.1)', () 
     refresher = new OAuthRefresher(db, config, keyring, coordinator, snapshotManager);
 
     // Clean up any stale fake-oauth rows from prior aborted test runs
-    await db.delete(oauthFlows);
+    flowStore.clear();
     await db.delete(providerAccounts).where(eq(providerAccounts.provider, 'fake-oauth'));
     await snapshotManager.refresh();
   });
 
   afterAll(async () => {
     refresher.stop();
-    await db.delete(oauthFlows);
+    flowStore.clear();
     await closeDb();
   });
 
@@ -468,8 +468,8 @@ describe('OAuth Refresher, CAS & Concurrency Suite (Phase 17, Section 9.1)', () 
   // 5. Reconnect Subject Verification (Rule R-65)
   // ---------------------------------------------------------------------------
   describe('Reconnect Subject Verification (Rule R-65)', () => {
-    beforeEach(async () => {
-      await db.delete(oauthFlows);
+    beforeEach(() => {
+      flowStore.clear();
     });
 
     it('rejects reconnect if the provider returns a different account subject', async () => {

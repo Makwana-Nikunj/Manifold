@@ -4,11 +4,11 @@ import { createFakeUpstreamServer } from '@manifold/fake-upstream';
 import { loadConfig } from '../../src/config/index.js';
 import { initDb, closeDb, type GatewayDb } from '../../src/db/client.js';
 import { withConfigTransaction } from '../../src/db/repositories.js';
-import { providerAccounts, oauthFlows } from '../../src/db/schema.js';
+import { providerAccounts } from '../../src/db/schema.js';
 import { getPreset, PRESETS } from '../../src/providers/presets.js';
 import { buildServer } from '../../src/server.js';
 import { createSessionToken, SESSION_COOKIE_NAME } from '../../src/services/admin-auth.js';
-import { initOAuthServices, KiloCodeDriver, KiroDriver } from '../../src/services/oauth/index.js';
+import { getFlowStore, initOAuthServices, KiloCodeDriver, KiroDriver } from '../../src/services/oauth/index.js';
 import { encryptCredentials, parseKeyRing } from '../../src/crypto/encryption.js';
 import { SnapshotManager, setSnapshotManager } from '../../src/snapshot/index.js';
 
@@ -30,7 +30,6 @@ describe('OAuth Catalogue & Manifest Suite (Section 9.2a, Rules R-68 & R-69)', (
     const dbClient = initDb({ config: testConfig });
     db = dbClient.db;
 
-    await db.delete(oauthFlows);
     await db.delete(providerAccounts).where(inArray(providerAccounts.provider, ['kiro', 'kilocode']));
     await db.delete(providerAccounts).where(like(providerAccounts.id, 'acc_apikey_%'));
     await db.delete(providerAccounts).where(like(providerAccounts.id, 'acc_oauth_%'));
@@ -59,15 +58,15 @@ describe('OAuth Catalogue & Manifest Suite (Section 9.2a, Rules R-68 & R-69)', (
   }, 30000);
 
   afterAll(async () => {
-    await db.delete(oauthFlows);
+    getFlowStore().clear();
     await db.delete(providerAccounts).where(inArray(providerAccounts.provider, ['kiro', 'kilocode']));
     await server.close();
     await closeDb();
     await fakeUpstream.close();
   });
 
-  beforeEach(async () => {
-    await db.delete(oauthFlows);
+  beforeEach(() => {
+    getFlowStore().clear();
   });
 
   // ---------------------------------------------------------------------------

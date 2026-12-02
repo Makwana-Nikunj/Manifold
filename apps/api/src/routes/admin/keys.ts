@@ -23,6 +23,10 @@ function sanitizeKey(key: ApiKey) {
 export async function adminKeyRoutes(fastify: FastifyInstance) {
   // 1. GET /api/admin/keys
   fastify.get('/api/admin/keys', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const snapshot = getSnapshotManager()?.getSnapshot();
+    if (snapshot) {
+      return await reply.status(200).send(Array.from(snapshot.apiKeys.values()).map(sanitizeKey));
+    }
     const db = getDb();
     const all = await keysRepo.getAll(db);
     return await reply.status(200).send(all.map(sanitizeKey));

@@ -1,9 +1,8 @@
 import crypto from 'node:crypto';
-import { and, eq, gt, lt, lte, or, sql } from 'drizzle-orm';
 import { Secret } from '@manifold/shared';
 import { decryptCredentials, encryptCredentials, type KeyRing } from '../../crypto/encryption.js';
 import { type GatewayDb } from '../../db/client.js';
-import { oauthFlows, type OAuthFlow } from '../../db/schema.js';
+import { type OAuthFlow } from '../../db/schema.js';
 import { OAuthError } from './errors.js';
 
 export function hashState(state: string): string {
@@ -50,43 +49,77 @@ export interface CreateDeviceFlowParams {
   expiresInS: number;
 }
 
+const TERMINAL_STATUSES = new Set([
+  'consumed',
+  'cancelled',
+  'expired',
+  'failed',
+  'aborted',
+  'connected',
+  'denied',
+]);
+
+const MAX_IN_MEMORY_FLOWS = 1000;
+
+/**
+ * In-memory TTL store for short-lived OAuth PKCE & Device flows.
+ * Single-instance deployment: avoids Postgres writes and 1-2s polling reads during login.
+ * Device codes are NEVER stored here (held in-memory by DevicePoller, Rule R-58).
+ */
 export class FlowStore {
+  private readonly flows = new Map<string, OAuthFlow>();
+  private readonly stateIndex = new Map<string, string>();
+
   constructor(
-    private readonly db: GatewayDb,
+    _db: GatewayDb | null,
     private readonly keyVersion: string,
     private readonly keyring: KeyRing,
   ) {}
+
+  clear(): void {
+    this.flows.clear();
+    this.stateIndex.clear();
+  }
+
+  private evictIfFull(): void {
+    if (this.flows.size < MAX_IN_MEMORY_FLOWS) return;
+    const oldestKey = this.flows.keys().next().value;
+    if (oldestKey) {
+      const removed = this.flows.get(oldestKey);
+      if (removed?.stateHash) {
+        this.stateIndex.delete(removed.stateHash);
+      }
+      this.flows.delete(oldestKey);
+    }
+  }
 
   /**
    * Count active pending flows, optionally filtered by preset and/or session.
    */
   async countPendingFlows(filters?: { sessionId?: string; preset?: string }): Promise<number> {
-    const conditions = [
-      eq(oauthFlows.status, 'pending'),
-      gt(oauthFlows.expiresAt, new Date()),
-    ];
+    await this.sweepExpiredFlows();
+    const now = new Date();
+    let count = 0;
 
-    if (filters?.sessionId) {
-      conditions.push(eq(oauthFlows.sessionId, filters.sessionId));
+    for (const flow of this.flows.values()) {
+      if (flow.status !== 'pending' || flow.expiresAt <= now) continue;
+      if (filters?.sessionId && flow.sessionId !== filters.sessionId) continue;
+      if (filters?.preset && flow.preset !== filters.preset) continue;
+      count++;
     }
-    if (filters?.preset) {
-      conditions.push(eq(oauthFlows.preset, filters.preset));
-    }
 
-    const [row] = await this.db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(oauthFlows)
-      .where(and(...conditions));
-
-    return row?.count ?? 0;
+    return count;
   }
 
   /**
-   * Create and persist a new PKCE flow with encrypted verifier (AAD = flowId).
+   * Create and store a new PKCE flow with encrypted verifier (AAD = flowId).
    */
   async createPkceFlow(
     params: CreatePkceFlowParams,
   ): Promise<{ flowId: string; state: string; challenge: string; expiresAt: Date }> {
+    await this.sweepExpiredFlows();
+    this.evictIfFull();
+
     const flowId = generateFlowId();
     const state = generateState();
     const stateHash = hashState(state);
@@ -99,37 +132,54 @@ export class FlowStore {
       params.keyring,
     );
 
-    const expiresAt = new Date(Date.now() + params.ttlSeconds * 1000);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + params.ttlSeconds * 1000);
 
-    await this.db.insert(oauthFlows).values({
+    const flow: OAuthFlow = {
       id: flowId,
       flowType: 'pkce',
       preset: params.preset,
+      state: null,
       stateHash,
       pkceVerifierEnc: encryptedVerifier.toString('base64'),
       sessionId: params.sessionId,
       accountId: params.accountId ?? null,
       status: 'pending',
+      userCode: null,
+      verificationUri: null,
+      intervalS: null,
       expiresAt,
-    });
+      consumedAt: null,
+      createdAt: now,
+    };
+
+    this.flows.set(flowId, flow);
+    this.stateIndex.set(stateHash, flowId);
 
     return { flowId, state, challenge, expiresAt };
   }
 
   /**
-   * Create and persist a new Device flow.
+   * Create and store a new Device flow.
    * Device code is NEVER stored here (held in-memory by DevicePoller, R-58).
    */
   async createDeviceFlow(
     params: CreateDeviceFlowParams,
   ): Promise<{ flowId: string; expiresAt: Date }> {
-    const flowId = generateFlowId();
-    const expiresAt = new Date(Date.now() + params.expiresInS * 1000);
+    await this.sweepExpiredFlows();
+    this.evictIfFull();
 
-    await this.db.insert(oauthFlows).values({
+    const flowId = generateFlowId();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + params.expiresInS * 1000);
+
+    const flow: OAuthFlow = {
       id: flowId,
       flowType: 'device',
       preset: params.preset,
+      state: null,
+      stateHash: null,
+      pkceVerifierEnc: null,
       sessionId: params.sessionId,
       accountId: params.accountId ?? null,
       status: 'pending',
@@ -137,7 +187,11 @@ export class FlowStore {
       verificationUri: params.verificationUri,
       intervalS: params.intervalS,
       expiresAt,
-    });
+      consumedAt: null,
+      createdAt: now,
+    };
+
+    this.flows.set(flowId, flow);
 
     return { flowId, expiresAt };
   }
@@ -150,28 +204,24 @@ export class FlowStore {
     state: string;
     sessionId: string;
   }): Promise<{ flow: OAuthFlow; verifier: Secret }> {
+    await Promise.resolve();
     const stateHash = hashState(params.state);
     const now = new Date();
 
-    const [flow] = await this.db
-      .update(oauthFlows)
-      .set({
-        status: 'consumed',
-        consumedAt: now,
-      })
-      .where(
-        and(
-          eq(oauthFlows.stateHash, stateHash),
-          eq(oauthFlows.status, 'pending'),
-          gt(oauthFlows.expiresAt, now),
-          eq(oauthFlows.sessionId, params.sessionId),
-        ),
-      )
-      .returning();
+    const flowId = this.stateIndex.get(stateHash);
+    const flow = flowId ? this.flows.get(flowId) : undefined;
 
-    if (!flow) {
+    if (
+      !flow ||
+      flow.status !== 'pending' ||
+      flow.expiresAt <= now ||
+      flow.sessionId !== params.sessionId
+    ) {
       throw new OAuthError('oauth_state_invalid', 'Invalid, expired, or already consumed state');
     }
+
+    flow.status = 'consumed';
+    flow.consumedAt = now;
 
     if (!flow.pkceVerifierEnc) {
       throw new OAuthError('oauth_provider_error', 'Missing encrypted PKCE verifier for flow');
@@ -185,115 +235,99 @@ export class FlowStore {
       this.keyring,
     );
 
-    return { flow, verifier };
+    return { flow: { ...flow }, verifier };
   }
 
   /**
    * Get safe flow status by ID.
    */
-  async getFlow(id: string): Promise<OAuthFlow | null> {
-    const [flow] = await this.db
-      .select()
-      .from(oauthFlows)
-      .where(eq(oauthFlows.id, id));
+  getFlow(id: string): Promise<OAuthFlow | null> {
+    const flow = this.flows.get(id);
+    if (!flow) return Promise.resolve(null);
 
-    if (!flow) return null;
-
-    // Check if expired while pending
     if (flow.status === 'pending' && flow.expiresAt <= new Date()) {
-      await this.db
-        .update(oauthFlows)
-        .set({ status: 'expired' })
-        .where(and(eq(oauthFlows.id, id), eq(oauthFlows.status, 'pending')));
       flow.status = 'expired';
     }
 
-    return flow;
+    return Promise.resolve({ ...flow });
   }
+
   /**
    * Look up a flow by its state hash and session ID.
    */
-  async getFlowByStateHash(stateHash: string, sessionId: string): Promise<OAuthFlow | null> {
-    const [flow] = await this.db
-      .select()
-      .from(oauthFlows)
-      .where(and(eq(oauthFlows.stateHash, stateHash), eq(oauthFlows.sessionId, sessionId)));
-    return flow ?? null;
+  getFlowByStateHash(stateHash: string, sessionId: string): Promise<OAuthFlow | null> {
+    const flowId = this.stateIndex.get(stateHash);
+    if (!flowId) return Promise.resolve(null);
+    const flow = this.flows.get(flowId);
+    if (!flow || flow.sessionId !== sessionId) return Promise.resolve(null);
+    return Promise.resolve({ ...flow });
   }
 
   /**
    * Cancel a pending flow.
    */
-  async cancelFlow(id: string, sessionId: string): Promise<boolean> {
-    const result = await this.db
-      .update(oauthFlows)
-      .set({ status: 'cancelled' })
-      .where(
-        and(
-          eq(oauthFlows.id, id),
-          eq(oauthFlows.sessionId, sessionId),
-          eq(oauthFlows.status, 'pending'),
-        ),
-      )
-      .returning();
+  cancelFlow(id: string, sessionId: string): Promise<boolean> {
+    const flow = this.flows.get(id);
+    if (!flow || flow.sessionId !== sessionId || flow.status !== 'pending') {
+      return Promise.resolve(false);
+    }
 
-    return result.length > 0;
+    flow.status = 'cancelled';
+    return Promise.resolve(true);
   }
 
   /**
    * Update flow status and optional accountId (for device flow or completed flows).
    */
-  async updateFlowStatus(
+  updateFlowStatus(
     id: string,
     status: 'connected' | 'denied' | 'expired' | 'failed' | 'aborted',
     accountId?: string,
   ): Promise<void> {
-    const values: Record<string, unknown> = { status };
+    const flow = this.flows.get(id);
+    if (!flow) return Promise.resolve();
+    flow.status = status;
     if (accountId) {
-      values['accountId'] = accountId;
+      flow.accountId = accountId;
     }
-    await this.db
-      .update(oauthFlows)
-      .set(values)
-      .where(eq(oauthFlows.id, id));
+    return Promise.resolve();
   }
 
   /**
    * Startup sweep: abort all pending device flows (device codes in memory lost).
    */
-  async abortPendingDeviceFlowsOnBoot(): Promise<number> {
-    const result = await this.db
-      .update(oauthFlows)
-      .set({ status: 'aborted' })
-      .where(
-        and(
-          eq(oauthFlows.flowType, 'device'),
-          eq(oauthFlows.status, 'pending'),
-        ),
-      )
-      .returning();
-
-    return result.length;
+  abortPendingDeviceFlowsOnBoot(): Promise<number> {
+    let count = 0;
+    for (const flow of this.flows.values()) {
+      if (flow.flowType === 'device' && flow.status === 'pending') {
+        flow.status = 'aborted';
+        count++;
+      }
+    }
+    return Promise.resolve(count);
   }
 
   /**
    * Sweep terminal/expired flows older than 1 hour.
    */
-  async sweepExpiredFlows(): Promise<number> {
+  sweepExpiredFlows(): Promise<number> {
     const cutoff = new Date(Date.now() - 3600 * 1000);
-    const result = await this.db
-      .delete(oauthFlows)
-      .where(
-        or(
-          and(eq(oauthFlows.status, 'pending'), lte(oauthFlows.expiresAt, cutoff)),
-          and(
-            sql`${oauthFlows.status} IN ('consumed', 'cancelled', 'expired', 'failed', 'aborted', 'connected', 'denied')`,
-            lte(oauthFlows.createdAt, cutoff),
-          ),
-        ),
-      )
-      .returning();
+    let cleaned = 0;
 
-    return result.length;
+    for (const [id, flow] of this.flows.entries()) {
+      const shouldSweep =
+        (flow.status === 'pending' && flow.expiresAt <= cutoff) ||
+        (TERMINAL_STATUSES.has(flow.status) && flow.createdAt <= cutoff);
+
+      if (shouldSweep) {
+        if (flow.stateHash) {
+          this.stateIndex.delete(flow.stateHash);
+        }
+        this.flows.delete(id);
+        cleaned++;
+      }
+    }
+
+    return Promise.resolve(cleaned);
   }
 }

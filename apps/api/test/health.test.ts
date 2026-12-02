@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { HealthLiveResponseSchema, HealthReadyResponseSchema } from '@manifold/shared';
 import { loadConfig } from '../src/config/index.js';
 import { buildServer } from '../src/server.js';
@@ -24,6 +24,10 @@ describe('Health endpoints', () => {
 
   beforeEach(() => {
     healthTracker.reset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   describe('GET /health/live', () => {
@@ -127,6 +131,26 @@ describe('Health endpoints', () => {
       const body = HealthReadyResponseSchema.parse(JSON.parse(res.body));
       expect(body.status).toBe('not_ready');
       expect(body.reason).toBe('bootstrap_required');
+    });
+
+    it('stays 200 ok across a 1-hour idle window when DB recency threshold matches 1-hour refresh', async () => {
+      const baseNow = 1_700_000_000_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+      healthTracker.markSnapshotLoaded();
+      healthTracker.markDbSuccess();
+      healthTracker.setDbRecencyThresholdMs(3_600_000 * 2 + 60_000);
+
+      // Advance 61 minutes (would have failed under the old 120s threshold)
+      nowSpy.mockReturnValue(baseNow + 61 * 60_000);
+
+      const res = await server.inject({
+        method: 'GET',
+        url: '/health/ready',
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = HealthReadyResponseSchema.parse(JSON.parse(res.body));
+      expect(body.status).toBe('ok');
     });
   });
 });

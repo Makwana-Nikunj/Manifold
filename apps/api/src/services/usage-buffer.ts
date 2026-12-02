@@ -1,3 +1,4 @@
+import { USAGE_FLUSH_BATCH_SIZE, USAGE_FLUSH_INTERVAL_MS } from '@manifold/shared';
 import type { NewUsageEvent, NewUsageStep } from '../db/repositories.js';
 import { usageRepo } from '../db/repositories.js';
 import { getDb } from '../db/client.js';
@@ -20,8 +21,8 @@ export class UsageBuffer {
   private stepsBuffer: NewUsageStep[] = [];
   private readonly maxEventsSize: number;
   private readonly maxStepsSize: number;
-  private readonly flushIntervalMs: number;
-  private readonly batchThreshold: number;
+  private flushIntervalMs: number;
+  private batchThreshold: number;
   private flushTimer: NodeJS.Timeout | null = null;
   private droppedEventsCount = 0;
   private droppedStepsCount = 0;
@@ -32,12 +33,27 @@ export class UsageBuffer {
   constructor(opts?: UsageBufferOptions) {
     this.maxEventsSize = opts?.maxSize ?? 5000;
     this.maxStepsSize = opts?.maxStepsSize ?? 20000;
-    this.flushIntervalMs = opts?.flushIntervalMs ?? 5000;
-    this.batchThreshold = opts?.batchThreshold ?? 100;
+    this.flushIntervalMs = opts?.flushIntervalMs ?? USAGE_FLUSH_INTERVAL_MS;
+    this.batchThreshold = opts?.batchThreshold ?? USAGE_FLUSH_BATCH_SIZE;
+  }
+
+  public configure(opts: { flushIntervalMs?: number; batchThreshold?: number }): void {
+    if (opts.flushIntervalMs !== undefined) {
+      this.flushIntervalMs = opts.flushIntervalMs;
+    }
+    if (opts.batchThreshold !== undefined) {
+      this.batchThreshold = opts.batchThreshold;
+    }
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+      this.start();
+    }
   }
 
   public start(): void {
     if (this.flushTimer || this.isStopped) return;
+    if (this.flushIntervalMs <= 0) return;
     this.flushTimer = setInterval(() => {
       void this.flush();
     }, this.flushIntervalMs);
@@ -91,9 +107,10 @@ export class UsageBuffer {
       }
     }
 
-    // Flush immediately if buffer reaches threshold
+    // Flush immediately if buffer reaches bucket threshold
     if (
-      (this.buffer.length >= this.batchThreshold || this.stepsBuffer.length >= this.batchThreshold * 2) &&
+      (this.buffer.length >= this.batchThreshold ||
+        this.stepsBuffer.length >= this.batchThreshold * 4) &&
       !this.isFlushing
     ) {
       void this.flush();

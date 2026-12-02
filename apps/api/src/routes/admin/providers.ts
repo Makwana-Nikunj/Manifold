@@ -19,6 +19,7 @@ import {
   modelsRepo,
   providerSettingsRepo,
   type ProviderAccount,
+  type ProviderSetting,
 } from '../../db/repositories.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { logger } from '../../observability/index.js';
@@ -40,7 +41,27 @@ function computeMaskedIdentity(apiKey?: string, label?: string): string {
   return label ? `${label} (configured)` : 'configured';
 }
 
-function sanitizeAccount(account: ProviderAccount) {
+type AccountMetadataView = Pick<
+  ProviderAccount,
+  | 'id'
+  | 'provider'
+  | 'label'
+  | 'priority'
+  | 'enabled'
+  | 'status'
+  | 'lastCheckedAt'
+  | 'createdAt'
+  | 'updatedAt'
+> & {
+  authType?: string;
+  maskedIdentity?: string | null;
+  oauthMeta?: Record<string, unknown> | null;
+  lastTestAt?: Date | null;
+  lastTestStatus?: string | null;
+  lastErrorCategory?: string | null;
+};
+
+function sanitizeAccount(account: AccountMetadataView) {
   return {
     id: account.id,
     provider: account.provider,
@@ -48,13 +69,13 @@ function sanitizeAccount(account: ProviderAccount) {
     priority: account.priority,
     enabled: account.enabled,
     status: account.status,
-    authType: account.authType,
+    authType: account.authType ?? 'api_key',
     maskedIdentity: account.maskedIdentity ?? computeMaskedIdentity(undefined, account.label),
-    oauthMeta: account.oauthMeta,
+    oauthMeta: account.oauthMeta ?? null,
     lastCheckedAt: account.lastCheckedAt,
-    lastTestAt: account.lastTestAt,
-    lastTestStatus: account.lastTestStatus,
-    lastErrorCategory: account.lastErrorCategory,
+    lastTestAt: account.lastTestAt ?? null,
+    lastTestStatus: account.lastTestStatus ?? null,
+    lastErrorCategory: account.lastErrorCategory ?? null,
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
   };
@@ -128,15 +149,24 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
   fastify.get(
     '/api/admin/providers/summary',
     async (_request: FastifyRequest, reply: FastifyReply) => {
-      const db = getDb();
-      const [allAccounts, allSettings] = await Promise.all([
-        accountsRepo.getAll(db),
-        providerSettingsRepo.getAll(db),
-      ]);
+      const snapshot = getSnapshotManager()?.getSnapshot();
+      let allAccounts: AccountMetadataView[];
+      let allSettings: ProviderSetting[];
+
+      if (snapshot?.providerSettings) {
+        allAccounts = Array.from(snapshot.accounts.values());
+        allSettings = Array.from(snapshot.providerSettings.values());
+      } else {
+        const db = getDb();
+        [allAccounts, allSettings] = await Promise.all([
+          accountsRepo.getAll(db),
+          providerSettingsRepo.getAll(db),
+        ]);
+      }
 
       const settingsMap = new Map(allSettings.map((s) => [s.provider, s]));
 
-      const accountsByPreset = new Map<string, ProviderAccount[]>();
+      const accountsByPreset = new Map<string, AccountMetadataView[]>();
       for (const acc of allAccounts) {
         const list = accountsByPreset.get(acc.provider) ?? [];
         list.push(acc);
@@ -269,6 +299,10 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
 
   // 3. GET /api/admin/providers
   fastify.get('/api/admin/providers', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const snapshot = getSnapshotManager()?.getSnapshot();
+    if (snapshot) {
+      return await reply.status(200).send(Array.from(snapshot.accounts.values()).map(sanitizeAccount));
+    }
     const db = getDb();
     const all = await accountsRepo.getAll(db);
     return await reply.status(200).send(all.map(sanitizeAccount));
@@ -665,10 +699,16 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
         const latencyMs = Date.now() - start;
 
         if (response.statusCode >= 200 && response.statusCode < 300) {
-          await accountsRepo.updateStatus(db, id, 'healthy', new Date(), {
-            lastTestAt: new Date(),
+          const checkedAt = new Date();
+          await accountsRepo.updateStatus(db, id, 'healthy', checkedAt, {
+            lastTestAt: checkedAt,
             lastTestStatus: 'healthy',
             lastErrorCategory: undefined,
+          });
+          getSnapshotManager()?.patchAccountTestStatus(id, 'healthy', checkedAt, {
+            lastTestAt: checkedAt,
+            lastTestStatus: 'healthy',
+            lastErrorCategory: null,
           });
           defaultUsageBuffer.push({
             id: crypto.randomUUID(),
@@ -729,8 +769,14 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
           newStatus = 'needs_reauth';
         }
 
-        await accountsRepo.updateStatus(db, id, newStatus, new Date(), {
-          lastTestAt: new Date(),
+        const checkedAt = new Date();
+        await accountsRepo.updateStatus(db, id, newStatus, checkedAt, {
+          lastTestAt: checkedAt,
+          lastTestStatus: newStatus,
+          lastErrorCategory: classified.category,
+        });
+        getSnapshotManager()?.patchAccountTestStatus(id, newStatus, checkedAt, {
+          lastTestAt: checkedAt,
           lastTestStatus: newStatus,
           lastErrorCategory: classified.category,
         });
@@ -780,8 +826,14 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
         clearTimeout(timer);
         const latencyMs = Date.now() - start;
         logger.warn({ err, accountId: id }, 'Provider test connection failed');
-        await accountsRepo.updateStatus(db, id, 'unavailable', new Date(), {
-          lastTestAt: new Date(),
+        const checkedAt = new Date();
+        await accountsRepo.updateStatus(db, id, 'unavailable', checkedAt, {
+          lastTestAt: checkedAt,
+          lastTestStatus: 'unavailable',
+          lastErrorCategory: 'timeout',
+        });
+        getSnapshotManager()?.patchAccountTestStatus(id, 'unavailable', checkedAt, {
+          lastTestAt: checkedAt,
           lastTestStatus: 'unavailable',
           lastErrorCategory: 'timeout',
         });
@@ -889,8 +941,13 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
               const isSuccess = res.statusCode >= 200 && res.statusCode < 300;
               const newStatus = isSuccess ? 'healthy' : res.statusCode === 401 ? 'auth_failed' : 'unavailable';
 
-              await accountsRepo.updateStatus(db, acc.id, newStatus, new Date(), {
-                lastTestAt: new Date(),
+              const checkedAt = new Date();
+              await accountsRepo.updateStatus(db, acc.id, newStatus, checkedAt, {
+                lastTestAt: checkedAt,
+                lastTestStatus: newStatus,
+              });
+              getSnapshotManager()?.patchAccountTestStatus(acc.id, newStatus, checkedAt, {
+                lastTestAt: checkedAt,
                 lastTestStatus: newStatus,
               });
 
@@ -978,8 +1035,10 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
     '/api/admin/providers/:preset/settings',
     async (request: FastifyRequest<{ Params: { preset: string } }>, reply: FastifyReply) => {
       const { preset } = request.params;
-      const db = getDb();
-      const setting = await providerSettingsRepo.get(db, preset);
+      const snapshot = getSnapshotManager()?.getSnapshot();
+      const setting = snapshot?.providerSettings
+        ? (snapshot.providerSettings.get(preset) ?? null)
+        : await providerSettingsRepo.get(getDb(), preset);
       return await reply.status(200).send(
         setting ?? {
           provider: preset,
@@ -1013,6 +1072,8 @@ export async function adminProviderRoutes(fastify: FastifyInstance) {
         targetId: preset,
         details: parseResult.data,
       });
+
+      await getSnapshotManager()?.refresh();
 
       return await reply.status(200).send(setting);
     },

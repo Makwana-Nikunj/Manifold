@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ErrorCode } from '@manifold/shared';
+import { getConfig } from '../../config/index.js';
 import { getDb } from '../../db/client.js';
 import { settingsRepo, withConfigTransaction } from '../../db/repositories.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
@@ -14,10 +15,20 @@ const UpdateSettingsSchema = z.object({
 export async function adminSettingRoutes(fastify: FastifyInstance) {
   // 1. GET /api/admin/settings
   fastify.get('/api/admin/settings', async (_request: FastifyRequest, reply: FastifyReply) => {
-    const db = getDb();
-    const configVersion = await settingsRepo.getConfigVersion(db);
-    const environment = await settingsRepo.getEnvironment(db);
     const snapshot = getSnapshotManager()?.getSnapshot();
+    let configVersion: number;
+    let environment: string | null;
+
+    if (snapshot) {
+      configVersion = snapshot.version;
+      const envFromSnapshot = snapshot.settings['environment'];
+      environment =
+        typeof envFromSnapshot === 'string' ? envFromSnapshot : getConfig().APP_ENV;
+    } else {
+      const db = getDb();
+      configVersion = await settingsRepo.getConfigVersion(db);
+      environment = await settingsRepo.getEnvironment(db);
+    }
 
     return await reply.status(200).send({
       config_version: configVersion,
@@ -74,6 +85,29 @@ export async function adminSettingRoutes(fastify: FastifyInstance) {
       configVersion: newVersion,
     });
   });
+
+  // 3. POST /api/admin/snapshot/refresh — force immediate in-memory cache reload from DB
+  fastify.post(
+    '/api/admin/snapshot/refresh',
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      const snapshotManager = getSnapshotManager();
+      if (!snapshotManager) {
+        throw new GatewayError({
+          code: ErrorCode.CONFIG_UNAVAILABLE,
+          message: 'Snapshot manager unavailable',
+          status: 503,
+        });
+      }
+
+      const snapshot = await snapshotManager.refresh();
+      return await reply.status(200).send({
+        status: 'ok',
+        version: snapshot.version,
+        loadedAt: snapshot.loadedAt,
+        stale: snapshot.stale,
+      });
+    },
+  );
 
   await Promise.resolve();
 }

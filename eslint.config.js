@@ -43,6 +43,9 @@ export default tseslint.config(
     ignores: [
       '**/dist/**',
       '**/node_modules/**',
+      '.claude/**',
+      '.gemini/**',
+      'scratch/**',
       'apps/web/**',
       '**/*.config.*',
       '**/drizzle/**',

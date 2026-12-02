@@ -2,7 +2,7 @@ import { ErrorCode } from '@manifold/shared';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { estimateInputTokens } from '../context-estimate.js';
 import type { RouteCandidate } from '../planner-types.js';
-import { getFallbackOrderingStrategy, getOrderingStrategy } from './registry.js';
+import { getBaseOrderingStrategy, getFallbackOrderingStrategy } from './base-strategies.js';
 import type { OrderingStrategy, StrategyContext } from './types.js';
 
 export interface SmartRuleWhen {
@@ -68,6 +68,10 @@ function checkRequires(requires: string[], context: StrategyContext): boolean {
  */
 export class SmartRulesOrderingStrategy implements OrderingStrategy {
   readonly name = 'smart';
+
+  constructor(
+    private readonly resolveStrategy: (name: string) => OrderingStrategy | undefined = getBaseOrderingStrategy,
+  ) {}
 
   orderCandidates(
     candidates: RouteCandidate[],
@@ -158,7 +162,7 @@ export class SmartRulesOrderingStrategy implements OrderingStrategy {
       groupCandidates = candidates;
     }
 
-    const subStrategy = getOrderingStrategy(strategyForGroup) ?? getFallbackOrderingStrategy();
+    const subStrategy = this.resolveStrategy(strategyForGroup) ?? getFallbackOrderingStrategy();
     return subStrategy.orderCandidates(groupCandidates, context);
   }
 }

@@ -54,7 +54,7 @@ describe('Combo Benchmark Discovery & Rearranging API Endpoints', () => {
         ],
       },
     });
-  });
+  }, 30_000);
 
   afterAll(async () => {
     if (server) {
@@ -69,7 +69,7 @@ describe('Combo Benchmark Discovery & Rearranging API Endpoints', () => {
       await server.close();
     }
     await closeDb();
-  });
+  }, 30_000);
 
   it('GET /api/admin/benchmarks/leaderboard returns full curated benchmark catalog', async () => {
     const res = await server.inject({

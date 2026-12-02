@@ -25,6 +25,10 @@ import type { ValidatedChatRequest } from '../v1/validation.js';
 export async function adminComboRoutes(fastify: FastifyInstance) {
   // 1. GET /api/admin/combos
   fastify.get('/api/admin/combos', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const snapshot = getSnapshotManager()?.getSnapshot();
+    if (snapshot) {
+      return await reply.status(200).send(Array.from(snapshot.combos.values()));
+    }
     const db = getDb();
     const all = await combosRepo.getAllWithCandidates(db);
     return await reply.status(200).send(all);
@@ -432,8 +436,10 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
     '/api/admin/combos/:id/discover-models',
     async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const { id } = request.params;
-      const db = getDb();
-      const combo = await combosRepo.getById(db, id);
+      const snapshot = getSnapshotManager()?.getSnapshot();
+      const combo =
+        Array.from(snapshot?.combos.values() ?? []).find((c) => c.id === id || c.name === id) ??
+        (await combosRepo.getById(getDb(), id));
       if (!combo) {
         throw new GatewayError({
           code: ErrorCode.NOT_FOUND,
@@ -445,7 +451,6 @@ export async function adminComboRoutes(fastify: FastifyInstance) {
       const parseQuery = ComboAutoDiscoverQuerySchema.safeParse(request.query);
       const filter = parseQuery.success ? parseQuery.data : undefined;
 
-      const snapshot = getSnapshotManager()?.getSnapshot();
       const configuredProviders = Array.from(snapshot?.accounts.values() ?? [])
         .filter((a) => a.enabled)
         .map((a) => a.provider.toLowerCase());

@@ -28,7 +28,6 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-  const [autoRefresh, setAutoRefresh] = useState(true);
 
   const fetchData = async (isManual = false) => {
     if (isManual) setIsRefreshing(true);
@@ -61,15 +60,6 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
   useEffect(() => {
     void fetchData();
   }, []);
-
-  // Auto-refresh timer every 10s
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = setInterval(() => {
-      void fetchData();
-    }, 10000);
-    return () => clearInterval(timer);
-  }, [autoRefresh]);
 
   const configuredProviders = useMemo(() => {
     if (!providersSummary) return [];
@@ -153,16 +143,6 @@ export function OverviewPage({ onNavigate }: OverviewPageProps) {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', color: 'var(--color-text-muted)', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
-              style={{ accentColor: 'var(--color-primary)' }}
-            />
-            <span>Auto: 10s</span>
-          </label>
-
           <button
             className="btn btn-secondary btn-sm"
             onClick={() => void fetchData(true)}

@@ -24,6 +24,10 @@ import {
 export async function adminModelRoutes(fastify: FastifyInstance) {
   // 1. GET /api/admin/models
   fastify.get('/api/admin/models', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const snapshot = getSnapshotManager()?.getSnapshot();
+    if (snapshot) {
+      return await reply.status(200).send(Array.from(snapshot.models.values()));
+    }
     const db = getDb();
     const all = await modelsRepo.getAll(db);
     return await reply.status(200).send(all);
@@ -45,8 +49,15 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
         });
       }
 
-      const db = getDb();
-      const dbMatches = await modelsRepo.search(db, q, 50);
+      const snapshot = getSnapshotManager()?.getSnapshot();
+      const dbMatches = snapshot
+        ? Array.from(snapshot.models.values())
+            .filter(
+              (m) =>
+                m.modelId.toLowerCase().includes(q) || m.displayName.toLowerCase().includes(q),
+            )
+            .slice(0, 50)
+        : await modelsRepo.search(getDb(), q, 50);
 
       // Also search preset suggested models
       const matchingProviders = new Set<string>();
@@ -404,6 +415,7 @@ export async function adminModelRoutes(fastify: FastifyInstance) {
             details: { status: testStatus, error: errorMsg },
           },
         );
+        await getSnapshotManager()?.refresh();
 
         return await reply.status(200).send({
           status: testStatus,

@@ -33,7 +33,6 @@ export function UsagePage() {
   // Refresh & Live feedback
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-  const [autoRefreshInterval, setAutoRefreshInterval] = useState<number>(0);
 
   const fetchTimeseriesData = async (g = granularity) => {
     setLoadingTimeseries(true);
@@ -122,15 +121,6 @@ export function UsagePage() {
     setSelectedDate(null);
     void fetchTimeseriesData(g);
   };
-
-  // Auto-refresh timer
-  useEffect(() => {
-    if (autoRefreshInterval <= 0) return;
-    const timer = setInterval(() => {
-      void fetchEventsAndSummary();
-    }, autoRefreshInterval);
-    return () => clearInterval(timer);
-  }, [autoRefreshInterval, filterProvider, filterStatus, filterCombo, filterStrategy, granularity]);
 
   const handleLoadMore = () => {
     if (nextCursor) {
@@ -232,19 +222,6 @@ export function UsagePage() {
             <option value="429">429 Rate / Budget</option>
             <option value="502">502 Upstream Failed</option>
             <option value="504">504 Deadline Exceeded</option>
-          </select>
-
-          <select
-            className="form-control form-control-sm"
-            value={autoRefreshInterval}
-            onChange={(e) => setAutoRefreshInterval(Number(e.target.value))}
-            title="Auto-refresh interval"
-            style={{ width: 'auto' }}
-          >
-            <option value={0}>Auto: Off</option>
-            <option value={5000}>Auto: 5s</option>
-            <option value={10000}>Auto: 10s</option>
-            <option value={30000}>Auto: 30s</option>
           </select>
 
           <button
