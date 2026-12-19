@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { KeyScope, ComboBudgetConfig } from '@manifold/shared';
 import { ErrorCode, MAX_INFERENCE_BODY_SIZE } from '@manifold/shared';
+import { getConfig } from '../../config/index.js';
 import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { logger } from '../../observability/index.js';
@@ -268,7 +269,7 @@ export async function v1Routes(fastify: FastifyInstance) {
 
               // Planned upstream units (worst-case calls)
               const plannedUnits = Math.min(candidates.length + 1, 8);
-              if (request.gatewayKey) {
+              if (getConfig().ENABLE_RATE_LIMITING && request.gatewayKey) {
                 const rateCheck = defaultKeyRateLimiter.consume(request.gatewayKey.id, plannedUnits, startTime);
                 if (!rateCheck.allowed) {
                   reply.header('Retry-After', rateCheck.resetInSeconds);
@@ -553,7 +554,7 @@ export async function v1Routes(fastify: FastifyInstance) {
         }
 
         // Rate-limit units check per key (§6.5, Task 11.5)
-        if (request.gatewayKey) {
+        if (getConfig().ENABLE_RATE_LIMITING && request.gatewayKey) {
           const plannedUnits = candidates.length;
           const rateCheck = defaultKeyRateLimiter.consume(request.gatewayKey.id, plannedUnits, startTime);
           if (!rateCheck.allowed) {
@@ -986,13 +987,15 @@ export async function v1Routes(fastify: FastifyInstance) {
 
           // Record cooldown / failure in HealthState (§6.7, §6.13, §9.4)
           if (classified.category === 'rate_limited') {
-            const isModelScoped = candidate.preset.rateLimitScope === 'account_model';
-            defaultHealthState.recordRateLimit(
-              candidate.account.id,
-              classified.retryAfterSeconds,
-              Date.now(),
-              isModelScoped ? candidate.modelId : undefined,
-            );
+            if (getConfig().ENABLE_RATE_LIMITING) {
+              const isModelScoped = candidate.preset.rateLimitScope === 'account_model';
+              defaultHealthState.recordRateLimit(
+                candidate.account.id,
+                classified.retryAfterSeconds,
+                Date.now(),
+                isModelScoped ? candidate.modelId : undefined,
+              );
+            }
           } else {
             defaultHealthState.recordFailure(candidate.account.id, classified.category);
           }

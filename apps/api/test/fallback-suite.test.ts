@@ -225,11 +225,14 @@ describe('Phase 4: Multi-Provider Combos, Routing & Fallback Suite', () => {
     healthTracker.markSnapshotLoaded();
     healthTracker.markDbSuccess();
 
+    process.env['ENABLE_RATE_LIMITING'] = 'true';
     loadConfig();
     server = await buildServer();
   });
 
   afterAll(async () => {
+    delete process.env['ENABLE_RATE_LIMITING'];
+    loadConfig();
     await server.close();
     await fakeUpstream.close();
   });

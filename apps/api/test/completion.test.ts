@@ -286,7 +286,7 @@ describe('Phase 3: Authenticated Completions & Upstream Integration', () => {
     expect(body.error.message).toContain('Preamble overflow');
   });
 
-  it('handles upstream rate limits (429) returning all_candidates_rate_limited', async () => {
+  it('handles upstream rate limits (429) returning all_candidates_rate_limited without setting cooldown when rate limiting is disabled', async () => {
     fakeUpstream.setConfig({ statusCode: 429, retryAfterSeconds: 45 });
 
     const response = await server.inject({
@@ -305,6 +305,23 @@ describe('Phase 3: Authenticated Completions & Upstream Integration', () => {
     expect(response.statusCode).toBe(429);
     const body = response.json<{ error: { code: string } }>();
     expect(body.error.code).toBe('all_candidates_rate_limited');
+    expect(defaultHealthState.isAvailable('acc_fake_openai')).toBe(true);
+
+    // Subsequent request succeeds immediately once upstream recovers (no local cooldown lockout)
+    fakeUpstream.resetConfig();
+    const recoveryRes = await server.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: {
+        authorization: `Bearer ${validKey.rawKey}`,
+        'content-type': 'application/json',
+      },
+      payload: {
+        model: 'openai/gpt-4o',
+        messages: [{ role: 'user', content: 'Recovery test' }],
+      },
+    });
+    expect(recoveryRes.statusCode).toBe(200);
   });
 
   it('resolves combo fallback chain and canonical names', async () => {

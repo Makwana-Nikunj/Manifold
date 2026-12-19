@@ -62,19 +62,21 @@ export async function buildServer(opts?: { rateLimitMax?: number }) {
     secret: config.SESSION_SECRET,
   });
 
-  // Global rate limiting
-  const envMax = process.env['GLOBAL_RATE_LIMIT_MAX']
-    ? parseInt(process.env['GLOBAL_RATE_LIMIT_MAX'], 10)
-    : undefined;
-  await server.register(fastifyRateLimit, {
-    max: opts?.rateLimitMax ?? envMax ?? 100,
-    timeWindow: '1 minute',
-    allowList: [],
-    keyGenerator: (request) => {
-      // Rate limit by IP for now; per-key limiting comes in Phase 3
-      return request.ip;
-    },
-  });
+  // Global rate limiting (disabled by default; opt in via ENABLE_RATE_LIMITING=true or explicit test rateLimitMax)
+  if (config.ENABLE_RATE_LIMITING || opts?.rateLimitMax !== undefined) {
+    const envMax = process.env['GLOBAL_RATE_LIMIT_MAX']
+      ? parseInt(process.env['GLOBAL_RATE_LIMIT_MAX'], 10)
+      : undefined;
+    await server.register(fastifyRateLimit, {
+      max: opts?.rateLimitMax ?? envMax ?? 100,
+      timeWindow: '1 minute',
+      allowList: [],
+      keyGenerator: (request) => {
+        // Rate limit by IP for now; per-key limiting comes in Phase 3
+        return request.ip;
+      },
+    });
+  }
 
   // Error handler (after plugins, before routes)
   await server.register(errorHandlerPlugin);

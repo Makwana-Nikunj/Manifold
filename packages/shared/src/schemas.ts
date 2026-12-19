@@ -61,6 +61,7 @@ export const EnvironmentConfigSchema = z.object({
   USAGE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
   ENABLE_NEW_STRATEGIES: z.coerce.boolean().default(false),
   ENABLE_OAUTH_PROVIDERS: z.coerce.boolean().default(false),
+  ENABLE_RATE_LIMITING: z.coerce.boolean().default(false),
   OAUTH_FLOW_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
   OAUTH_MAX_PENDING_FLOWS: z.coerce.number().int().min(1).max(50).default(3),
   OAUTH_REFRESH_LEAD_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),

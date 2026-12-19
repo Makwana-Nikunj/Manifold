@@ -29,6 +29,7 @@ describe('Phase 6: Failure Drills & Outage Behavior Suite (Task 6.2)', () => {
   let sharedSnapshot: ConfigSnapshot;
 
   beforeAll(async () => {
+    process.env['ENABLE_RATE_LIMITING'] = 'true';
     loadConfig();
     fakeUpstream = await createFakeUpstreamServer(0);
 
@@ -179,6 +180,8 @@ describe('Phase 6: Failure Drills & Outage Behavior Suite (Task 6.2)', () => {
   });
 
   afterAll(async () => {
+    delete process.env['ENABLE_RATE_LIMITING'];
+    loadConfig();
     PRESETS['fake-upstream']!.baseUrl = originalFakeUrl;
     PRESETS['openrouter']!.baseUrl = originalOpenRouterUrl;
     await server.close();

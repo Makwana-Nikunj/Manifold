@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ErrorCode, MAX_INFERENCE_BODY_SIZE, MAX_STRATEGY_FAN_OUT } from '@manifold/shared';
 import type { KeyScope } from '@manifold/shared';
+import { getConfig } from '../../config/index.js';
 import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { defaultOrchestratorRegistry } from '../../services/orchestrator/registry.js';
@@ -95,7 +96,7 @@ export async function gatewayComboRoutes(fastify: FastifyInstance) {
       const plannedCalls = Math.min(combo.candidates.length, MAX_STRATEGY_FAN_OUT);
 
       // Charge key rate-limit units
-      if (request.gatewayKey) {
+      if (getConfig().ENABLE_RATE_LIMITING && request.gatewayKey) {
         const rateCheck = defaultKeyRateLimiter.consume(request.gatewayKey.id, plannedCalls, startTime);
         if (!rateCheck.allowed) {
           reply.header('Retry-After', rateCheck.resetInSeconds);
