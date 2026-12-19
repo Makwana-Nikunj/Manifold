@@ -180,7 +180,7 @@ describe('Phase 3: Authenticated Completions & Upstream Integration', () => {
     expect(body.object).toBe('list');
     const ids = body.data.map((d) => d.id);
     expect(ids).toContain('combo/test-combo');
-    expect(ids).toContain('openai/gpt-4o');
+    expect(ids).not.toContain('openai/gpt-4o');
   });
 
   it('GET /v1/models/:modelId retrieves specific model', async () => {

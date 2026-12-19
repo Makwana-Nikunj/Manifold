@@ -103,6 +103,43 @@ export class UpstreamHttpError extends Error {
   }
 }
 
+export function convertMessageContentToAntigravityParts(
+  content: unknown,
+): Array<Record<string, unknown>> {
+  if (typeof content === 'string') {
+    return [{ text: content }];
+  }
+
+  if (Array.isArray(content)) {
+    const parts: Array<Record<string, unknown>> = [];
+    for (const rawPart of content) {
+      if (!rawPart || typeof rawPart !== 'object') continue;
+      const part = rawPart as Record<string, unknown>;
+      if (part['type'] === 'text' && typeof part['text'] === 'string') {
+        parts.push({ text: part['text'] });
+      } else if (part['type'] === 'image_url' && part['image_url'] && typeof part['image_url'] === 'object') {
+        const url = (part['image_url'] as { url?: unknown }).url;
+        if (typeof url === 'string') {
+          const match = /^data:([^;]+);base64,(.+)$/s.exec(url);
+          if (match?.[1] && match[2]) {
+            parts.push({
+              inlineData: {
+                mimeType: match[1],
+                data: match[2],
+              },
+            });
+          } else {
+            parts.push({ text: url });
+          }
+        }
+      }
+    }
+    return parts.length > 0 ? parts : [{ text: '' }];
+  }
+
+  return [{ text: JSON.stringify(content ?? '') }];
+}
+
 export class OpenAICompatAdapter implements ProviderAdapter {
   public readonly id = 'openai-compat';
 
@@ -194,7 +231,7 @@ export class OpenAICompatAdapter implements ProviderAdapter {
       const convertedContents = Array.isArray(outboundBody['messages'])
         ? (outboundBody['messages'] as Array<{ role: string; content?: unknown }>).map((m) => ({
             role: m.role === 'assistant' || m.role === 'model' ? 'model' : 'user',
-            parts: [{ text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '') }],
+            parts: convertMessageContentToAntigravityParts(m.content),
           }))
         : [];
 

@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { ErrorCode, MAX_STRATEGY_FAN_OUT } from '@manifold/shared';
+import { ErrorCode, MAX_INFERENCE_BODY_SIZE, MAX_STRATEGY_FAN_OUT } from '@manifold/shared';
 import type { KeyScope } from '@manifold/shared';
 import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
@@ -42,6 +42,7 @@ export async function gatewayComboRoutes(fastify: FastifyInstance) {
   fastify.post<{ Params: { name: string } }>(
     '/gateway/v1/combos/:name/run',
     {
+      bodyLimit: MAX_INFERENCE_BODY_SIZE,
       preHandler: [authenticateGatewayKey],
     },
     async (request: FastifyRequest<{ Params: { name: string } }>, reply: FastifyReply) => {

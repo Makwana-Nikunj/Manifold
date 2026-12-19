@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { KeyScope, ComboBudgetConfig } from '@manifold/shared';
-import { ErrorCode } from '@manifold/shared';
+import { ErrorCode, MAX_INFERENCE_BODY_SIZE } from '@manifold/shared';
 import { authenticateGatewayKey } from '../../middleware/auth.js';
 import { GatewayError } from '../../middleware/gateway-error.js';
 import { logger } from '../../observability/index.js';
@@ -96,7 +96,7 @@ export async function v1Routes(fastify: FastifyInstance) {
       const modelList: Array<{ id: string; object: string; created: number; owned_by: string }> =
         [];
 
-      // Add combos
+      // Add combos only (virtual models exposed by the gateway)
       for (const [comboName, combo] of snapshot.combos) {
         if (!combo.enabled) continue;
         const canonicalId = `combo/${comboName}`;
@@ -107,19 +107,6 @@ export async function v1Routes(fastify: FastifyInstance) {
           object: 'model',
           created: Math.floor(combo.createdAt.getTime() / 1000),
           owned_by: 'manifold',
-        });
-      }
-
-      // Add canonical provider/model pairs
-      for (const [canonicalId, model] of snapshot.models) {
-        if (!model.enabled || model.visible === false) continue;
-        if (!isModelAllowedByKeyScope(canonicalId, keyScope)) continue;
-
-        modelList.push({
-          id: canonicalId,
-          object: 'model',
-          created: Math.floor(model.createdAt.getTime() / 1000),
-          owned_by: model.provider,
         });
       }
 
@@ -1173,7 +1160,10 @@ export async function v1Routes(fastify: FastifyInstance) {
   // 5. POST /v1/chat/completions — streaming and non-streaming completions (§3.6, §3.7)
   fastify.post(
     '/v1/chat/completions',
-    { preHandler: authenticateGatewayKey },
+    {
+      bodyLimit: MAX_INFERENCE_BODY_SIZE,
+      preHandler: authenticateGatewayKey,
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { request: validatedReq, ignoredFields } = validateChatCompletionRequest(
         request.body,
@@ -1201,7 +1191,14 @@ export async function v1Routes(fastify: FastifyInstance) {
   };
 
   for (const path of ['/v1/messages', '/v1/v1/messages', '/messages']) {
-    fastify.post(path, { preHandler: authenticateGatewayKey }, anthropicMessagesHandler);
+    fastify.post(
+      path,
+      {
+        bodyLimit: MAX_INFERENCE_BODY_SIZE,
+        preHandler: authenticateGatewayKey,
+      },
+      anthropicMessagesHandler,
+    );
   }
 
   await Promise.resolve();

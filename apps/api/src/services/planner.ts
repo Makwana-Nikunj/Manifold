@@ -153,8 +153,13 @@ export function planRoute(
           continue;
         }
 
-        if (needsVision && modelRecord.capabilities.vision !== true) {
-          continue;
+        if (needsVision) {
+          if (modelRecord.capabilities.vision === false) {
+            continue;
+          }
+          if (modelRecord.capabilities.vision === null && !combo.policy.allowUnknownCapabilities) {
+            continue;
+          }
         }
       }
 

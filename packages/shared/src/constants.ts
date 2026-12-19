@@ -2,8 +2,9 @@
  * Shared constants for the Personal AI Gateway.
  */
 
-/** Maximum request body size in bytes (1 MB) */
+/** Maximum request body size in bytes (1 MB default, 10 MB for inference vision payloads) */
 export const MAX_REQUEST_BODY_SIZE = 1_048_576;
+export const MAX_INFERENCE_BODY_SIZE = 10_485_760;
 
 /** Maximum output tokens cap */
 export const MAX_OUTPUT_TOKENS = 16_384;
