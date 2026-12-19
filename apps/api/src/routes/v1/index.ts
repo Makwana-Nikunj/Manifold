@@ -96,14 +96,14 @@ export async function v1Routes(fastify: FastifyInstance) {
       const modelList: Array<{ id: string; object: string; created: number; owned_by: string }> =
         [];
 
-      // Add combos only (virtual models exposed by the gateway)
+      // Add combos only (bare virtual model names exposed by the gateway)
       for (const [comboName, combo] of snapshot.combos) {
         if (!combo.enabled) continue;
-        const canonicalId = `combo/${comboName}`;
         if (!isComboAllowedByKeyScope(comboName, keyScope)) continue;
+        const displayId = comboName.startsWith('combo/') ? comboName.slice(6) : comboName;
 
         modelList.push({
-          id: canonicalId,
+          id: displayId,
           object: 'model',
           created: Math.floor(combo.createdAt.getTime() / 1000),
           owned_by: 'manifold',
@@ -134,26 +134,27 @@ export async function v1Routes(fastify: FastifyInstance) {
 
       const keyScope = request.gatewayKey?.scope as KeyScope | null;
 
-      if (modelId.startsWith('combo/')) {
-        const comboName = modelId.slice(6);
-        const combo = snapshot.combos.get(comboName);
-        if (combo && combo.enabled) {
-          if (!isComboAllowedByKeyScope(comboName, keyScope)) {
-            throw new GatewayError({
-              code: ErrorCode.FORBIDDEN_MODEL,
-              message: `Gateway API key is not authorized to access combo '${modelId}'`,
-              status: 403,
-            });
-          }
+      const comboLookupName = modelId.startsWith('combo/') ? modelId.slice(6) : modelId;
+      const matchedCombo = snapshot.combos.get(comboLookupName);
 
-          return await reply.status(200).send({
-            id: modelId,
-            object: 'model',
-            created: Math.floor(combo.createdAt.getTime() / 1000),
-            owned_by: 'manifold',
+      if (matchedCombo && matchedCombo.enabled) {
+        if (!isComboAllowedByKeyScope(comboLookupName, keyScope)) {
+          throw new GatewayError({
+            code: ErrorCode.FORBIDDEN_MODEL,
+            message: `Gateway API key is not authorized to access combo '${modelId}'`,
+            status: 403,
           });
         }
-      } else {
+
+        return await reply.status(200).send({
+          id: modelId,
+          object: 'model',
+          created: Math.floor(matchedCombo.createdAt.getTime() / 1000),
+          owned_by: 'manifold',
+        });
+      }
+
+      if (!modelId.startsWith('combo/')) {
         const model = snapshot.models.get(modelId);
         if (model && model.enabled) {
           if (!isModelAllowedByKeyScope(modelId, keyScope)) {

@@ -179,7 +179,8 @@ describe('Phase 3: Authenticated Completions & Upstream Integration', () => {
     const body = authRes.json<{ object: string; data: Array<{ id: string }> }>();
     expect(body.object).toBe('list');
     const ids = body.data.map((d) => d.id);
-    expect(ids).toContain('combo/test-combo');
+    expect(ids).toContain('test-combo');
+    expect(ids).not.toContain('combo/test-combo');
     expect(ids).not.toContain('openai/gpt-4o');
   });
 

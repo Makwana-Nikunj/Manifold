@@ -442,7 +442,8 @@ describe('Phase 4: Multi-Provider Combos, Routing & Fallback Suite', () => {
     expect(modelsRes.statusCode).toBe(200);
     const modelsBody = modelsRes.json<{ data: Array<{ id: string }> }>();
     const ids = modelsBody.data.map((m) => m.id);
-    expect(ids).toContain('combo/fallback-combo');
+    expect(ids).toContain('fallback-combo');
+    expect(ids).not.toContain('combo/fallback-combo');
     expect(ids).not.toContain('openai/gpt-4o');
     expect(ids).not.toContain('groq/llama-3.3-70b-versatile');
   });
